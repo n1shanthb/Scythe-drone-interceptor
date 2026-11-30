@@ -1,8 +1,9 @@
-"""Train / evaluate Milestone-2 baselines: IMM-EKF + classical ML.
+"""Train / evaluate Milestone-2 and Milestone-3 models.
 
-Usage:
-  python -m scripts.train_all
-  python -m scripts.train_all --models xgboost random_forest --max-train 8000
+Examples:
+  python -m scripts.train_all --milestone 2
+  python -m scripts.train_all --milestone 3 --models gru tcn transformer
+  python -m scripts.train_all --milestone all
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import time
 from pathlib import Path
 
 import numpy as np
+from sklearn.model_selection import StratifiedShuffleSplit
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -21,17 +23,32 @@ if str(ROOT) not in sys.path:
 from src.guidance.metrics import summarize_forecast  # noqa: E402
 from src.models.classical import ClassicalBundle, train_classical  # noqa: E402
 from src.models.kalman_imm import IMMConfig, imm_predict_window  # noqa: E402
+from src.models.seq_common import NumpyWindowDataset, SeqTrainConfig, pick_device  # noqa: E402
+from src.models.seq_train import (  # noqa: E402
+    build_seq_model,
+    evaluate_seq_model,
+    train_seq_model,
+)
 from src.utils.io import load_yaml, save_json, set_seed  # noqa: E402
+from torch.utils.data import DataLoader  # noqa: E402
 
 
 def _load_split(processed_dir: Path, split: str) -> dict[str, np.ndarray]:
     path = processed_dir / f"{split}.npz"
     if not path.exists():
-        raise FileNotFoundError(
-            f"Missing {path}. Run: python -m scripts.build_dataset"
-        )
+        raise FileNotFoundError(f"Missing {path}. Run: python -m scripts.build_dataset")
     data = np.load(path, allow_pickle=True)
     return {k: data[k] for k in data.files}
+
+
+def _stratified_indices(regime: np.ndarray, max_n: int, seed: int) -> np.ndarray:
+    n = len(regime)
+    if max_n <= 0 or n <= max_n:
+        return np.arange(n)
+    # StratifiedShuffleSplit needs train_size as count or fraction
+    sss = StratifiedShuffleSplit(n_splits=1, train_size=max_n, random_state=seed)
+    idx, _ = next(sss.split(np.zeros(n), regime))
+    return idx
 
 
 def _eval_imm(
@@ -41,32 +58,25 @@ def _eval_imm(
     *,
     dt: float,
     horizon: int,
-    max_samples: int,
+    max_samples: int | None,
     seed: int,
 ) -> dict:
     rng = np.random.default_rng(seed)
     n = len(X)
     idx = np.arange(n)
-    if n > max_samples:
+    if max_samples is not None and n > max_samples:
         idx = rng.choice(n, size=max_samples, replace=False)
-    preds = []
-    truths = []
+    preds, truths = [], []
     t0 = time.perf_counter()
     cfg = IMMConfig(dt=dt)
     for i in idx:
-        # Reconstruct approximate ENU history from body-frame local pos:
-        # local_dx/dy/dz are already relative; treat as pseudo-ENU for IMM.
-        hist_pos = X[i, :, :3]
-        hist_mask = mask[i] > 0.5
         pred = imm_predict_window(
-            hist_pos, hist_mask, horizon=horizon, dt=dt, cfg=cfg
+            X[i, :, :3], mask[i] > 0.5, horizon=horizon, dt=dt, cfg=cfg
         )
         preds.append(pred)
         truths.append(y[i])
     latency = (time.perf_counter() - t0) * 1000.0 / max(len(idx), 1)
-    preds_a = np.stack(preds)
-    truths_a = np.stack(truths)
-    return summarize_forecast(preds_a, truths_a, latency_ms=latency)
+    return summarize_forecast(np.stack(preds), np.stack(truths), latency_ms=latency)
 
 
 def _eval_classical(
@@ -76,13 +86,13 @@ def _eval_classical(
     y: np.ndarray,
     regime: np.ndarray,
     *,
-    max_samples: int,
+    max_samples: int | None,
     seed: int,
 ) -> dict:
     rng = np.random.default_rng(seed)
     n = len(X)
     idx = np.arange(n)
-    if n > max_samples:
+    if max_samples is not None and n > max_samples:
         idx = rng.choice(n, size=max_samples, replace=False)
     Xs, ms, ys, rs = X[idx], mask[idx], y[idx], regime[idx]
     t0 = time.perf_counter()
@@ -94,47 +104,32 @@ def _eval_classical(
     )
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=ROOT / "configs" / "default.yaml")
-    parser.add_argument(
-        "--model-config", type=Path, default=ROOT / "configs" / "model_grid.yaml"
-    )
-    parser.add_argument(
-        "--processed-dir", type=Path, default=ROOT / "data" / "processed"
-    )
-    parser.add_argument(
-        "--artifacts-dir", type=Path, default=ROOT / "artifacts"
-    )
-    parser.add_argument(
-        "--models",
-        nargs="+",
-        default=["xgboost", "random_forest"],
-        choices=["xgboost", "random_forest", "svm", "imm"],
-    )
-    parser.add_argument("--max-train", type=int, default=12000)
-    parser.add_argument("--max-eval", type=int, default=2000)
-    parser.add_argument("--skip-imm", action="store_true")
-    args = parser.parse_args(argv)
-
-    cfg = load_yaml(args.config)
-    model_cfg = load_yaml(args.model_config)
-    set_seed(int(cfg.get("seed", 42)))
+def run_milestone2(
+    *,
+    cfg: dict,
+    model_cfg: dict,
+    train: dict,
+    test: dict,
+    artifacts_dir: Path,
+    models: list[str],
+    max_train: int,
+    max_eval: int | None,
+    seed: int,
+) -> dict:
     dt = float(cfg["frames"]["dt"])
     horizon = int(cfg["window"]["horizon"])
-
-    train = _load_split(args.processed_dir, "train")
-    test = _load_split(args.processed_dir, "test")
-    print(
-        f"[data] train={len(train['x'])} test={len(test['x'])} "
-        f"L={train['x'].shape[1]} H={train['y'].shape[1]} F={train['x'].shape[2]}"
-    )
-
-    args.artifacts_dir.mkdir(parents=True, exist_ok=True)
     results: dict = {"models": {}}
+    classical_cfg = model_cfg.get("classical", {})
 
-    # IMM baseline (no training)
-    if "imm" in args.models or not args.skip_imm:
+    # Stratified train subset for classical/SVM stability
+    tr_idx = _stratified_indices(train["regime"], max_train, seed)
+    Xtr = train["x"][tr_idx]
+    Mtr = train["mask"][tr_idx]
+    Ytr = train["y"][tr_idx]
+    Rtr = train["regime"][tr_idx]
+    print(f"[m2] stratified train windows={len(Xtr)} (cap={max_train})")
+
+    if "imm" in models:
         print("[eval] IMM-EKF ...")
         imm_res = _eval_imm(
             test["x"],
@@ -142,56 +137,217 @@ def main(argv: list[str] | None = None) -> int:
             test["y"],
             dt=dt,
             horizon=horizon,
-            max_samples=args.max_eval,
-            seed=int(cfg.get("seed", 42)),
+            max_samples=max_eval,
+            seed=seed,
         )
         results["models"]["imm_ekf"] = imm_res
         print(
-            f"  IMM  ADE={imm_res['ade_m']:.3f}m  FDE={imm_res['fde_m']:.3f}m  "
+            f"  IMM ADE={imm_res['ade_m']:.3f} FDE={imm_res['fde_m']:.3f} "
             f"lat={imm_res['latency_ms']:.2f}ms"
         )
 
-    classical_cfg = model_cfg.get("classical", {})
-    for name in args.models:
+    for name in models:
         if name == "imm":
             continue
         print(f"[train] {name} ...")
         t0 = time.perf_counter()
+        # SVM gets same 15k cap but can be slower — still required
         bundle = train_classical(
             name,  # type: ignore[arg-type]
-            train["x"],
-            train["mask"],
-            train["y"],
-            train["regime"],
+            Xtr,
+            Mtr,
+            Ytr,
+            Rtr,
             cfg=classical_cfg,
             dt=dt,
-            max_train_samples=args.max_train,
-            seed=int(cfg.get("seed", 42)),
+            max_train_samples=None,  # already stratified/capped
+            seed=seed,
         )
         train_s = time.perf_counter() - t0
-        out_path = args.artifacts_dir / f"classical_{name}.joblib"
+        out_path = artifacts_dir / f"classical_{name}.joblib"
         bundle.save(out_path)
-        print(f"  saved {out_path} ({train_s:.1f}s, feats={bundle.feature_dim})")
-
         ev = _eval_classical(
             bundle,
             test["x"],
             test["mask"],
             test["y"],
             test["regime"],
-            max_samples=args.max_eval,
-            seed=int(cfg.get("seed", 42)) + 1,
+            max_samples=None if max_eval is None else max_eval,
+            seed=seed + 1,
         )
         ev["train_seconds"] = train_s
         results["models"][name] = ev
         print(
-            f"  {name} ADE={ev['ade_m']:.3f}m FDE={ev['fde_m']:.3f}m "
+            f"  {name} ADE={ev['ade_m']:.3f} FDE={ev['fde_m']:.3f} "
             f"regime_acc={ev.get('regime_acc', 0):.3f} lat={ev['latency_ms']:.2f}ms"
         )
 
-    summary_path = args.artifacts_dir / "milestone2_metrics.json"
-    save_json(summary_path, results)
-    print(f"[done] wrote {summary_path}")
+    path = artifacts_dir / "milestone2_metrics.json"
+    save_json(path, results)
+    print(f"[done] wrote {path}")
+    return results
+
+
+def run_milestone3(
+    *,
+    cfg: dict,
+    model_cfg: dict,
+    train: dict,
+    val: dict,
+    test: dict,
+    artifacts_dir: Path,
+    models: list[str],
+    max_train: int,
+    seed: int,
+) -> dict:
+    seq_yaml = model_cfg.get("sequence_dl", {})
+    device = pick_device(True)
+    seq_cfg = SeqTrainConfig(
+        input_dim=int(seq_yaml.get("input_dim", 12)),
+        history_len=int(seq_yaml.get("history_len", 30)),
+        horizon=int(seq_yaml.get("horizon", 20)),
+        hidden=int(seq_yaml.get("hidden", 128)),
+        dropout=float(seq_yaml.get("dropout", 0.1)),
+        batch_size=int(seq_yaml.get("batch_size", 256 if device.type == "cuda" else 128)),
+        lr=float(seq_yaml.get("lr", 1e-3)),
+        epochs=int(seq_yaml.get("epochs", 25)),
+        amp_fp16=bool(seq_yaml.get("amp_fp16", True)),
+        patience=int(seq_yaml.get("patience", 5)),
+        device="cuda" if device.type == "cuda" else "cpu",
+    )
+    print(f"[m3] device={device} batch={seq_cfg.batch_size} amp={seq_cfg.amp_fp16}")
+
+    results: dict = {"models": {}, "device": str(device)}
+    name_map = {
+        "gru": "gru",
+        "seq_gru": "gru",
+        "tcn": "tcn",
+        "seq_tcn": "tcn",
+        "transformer": "transformer",
+        "seq_transformer": "transformer",
+    }
+    for raw_name in models:
+        name = name_map.get(raw_name, raw_name)
+        if name not in ("gru", "tcn", "transformer"):
+            continue
+        print(f"[train] seq/{name} ...")
+        model, train_info = train_seq_model(
+            name,
+            train,
+            val,
+            model_cfg=seq_yaml,
+            seq_cfg=seq_cfg,
+            artifacts_dir=artifacts_dir,
+            max_train=max_train,
+            seed=seed,
+        )
+        test_loader = DataLoader(
+            NumpyWindowDataset(test["x"], test["mask"], test["y"], test["regime"]),
+            batch_size=seq_cfg.batch_size,
+            shuffle=False,
+            num_workers=0,
+        )
+        ev = evaluate_seq_model(model, test_loader, device)
+        ev["train_info"] = {
+            "checkpoint": train_info["checkpoint"],
+            "best_val_ade": train_info["best_val_ade"],
+            "epochs_ran": len(train_info["history"]),
+        }
+        results["models"][name] = ev
+        print(
+            f"  {name} ADE={ev['ade_m']:.3f} FDE={ev['fde_m']:.3f} "
+            f"reg_acc={ev.get('regime_acc', 0):.3f} "
+            f"f1={ev.get('regime_f1_macro', 0):.3f} lat={ev['latency_ms']:.2f}ms"
+        )
+
+    path = artifacts_dir / "milestone3_metrics.json"
+    save_json(path, results)
+    print(f"[done] wrote {path}")
+    return results
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=ROOT / "configs" / "default.yaml")
+    parser.add_argument(
+        "--model-config", type=Path, default=ROOT / "configs" / "model_grid.yaml"
+    )
+    parser.add_argument("--processed-dir", type=Path, default=ROOT / "data" / "processed")
+    parser.add_argument("--artifacts-dir", type=Path, default=ROOT / "artifacts")
+    parser.add_argument(
+        "--milestone",
+        choices=["2", "3", "all"],
+        default="all",
+    )
+    parser.add_argument(
+        "--models",
+        nargs="+",
+        default=None,
+        help="Subset of models. Defaults depend on milestone.",
+    )
+    parser.add_argument("--max-train", type=int, default=15000)
+    parser.add_argument(
+        "--max-eval",
+        type=int,
+        default=0,
+        help="Cap eval samples; 0 = full test split",
+    )
+    args = parser.parse_args(argv)
+
+    cfg = load_yaml(args.config)
+    model_cfg = load_yaml(args.model_config)
+    seed = int(cfg.get("seed", 42))
+    set_seed(seed)
+    args.artifacts_dir.mkdir(parents=True, exist_ok=True)
+
+    train = _load_split(args.processed_dir, "train")
+    val = _load_split(args.processed_dir, "val")
+    test = _load_split(args.processed_dir, "test")
+    print(
+        f"[data] train={len(train['x'])} val={len(val['x'])} test={len(test['x'])} "
+        f"L={train['x'].shape[1]} H={train['y'].shape[1]}"
+    )
+
+    max_eval = None if args.max_eval <= 0 else args.max_eval
+
+    if args.milestone in ("2", "all"):
+        m2_models = args.models or ["imm", "xgboost", "random_forest", "svm"]
+        # Filter to m2 names if user passed mixed list
+        m2_models = [m for m in m2_models if m in ("imm", "xgboost", "random_forest", "svm")]
+        if not m2_models:
+            m2_models = ["imm", "xgboost", "random_forest", "svm"]
+        run_milestone2(
+            cfg=cfg,
+            model_cfg=model_cfg,
+            train=train,
+            test=test,
+            artifacts_dir=args.artifacts_dir,
+            models=m2_models,
+            max_train=args.max_train,
+            max_eval=max_eval,
+            seed=seed,
+        )
+
+    if args.milestone in ("3", "all"):
+        m3_models = args.models or ["gru", "tcn", "transformer"]
+        m3_models = [
+            m
+            for m in m3_models
+            if m in ("gru", "tcn", "transformer", "seq_gru", "seq_tcn", "seq_transformer")
+        ]
+        if not m3_models:
+            m3_models = ["gru", "tcn", "transformer"]
+        run_milestone3(
+            cfg=cfg,
+            model_cfg=model_cfg,
+            train=train,
+            val=val,
+            test=test,
+            artifacts_dir=args.artifacts_dir,
+            models=m3_models,
+            max_train=args.max_train,
+            seed=seed,
+        )
     return 0
 
 

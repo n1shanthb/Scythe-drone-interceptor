@@ -301,7 +301,13 @@ def train_classical(
     clf = _make_classifier(name, cfg)
     reg = _make_regressor(name, cfg)
     clf.fit(feats, regime_train)
-    reg.fit(feats, resid)
+
+    # RBF SVR multi-output is O(n^2) per target — subsample residual fit only
+    if name == "svm" and len(feats) > 4000:
+        r_idx = rng.choice(len(feats), size=4000, replace=False)
+        reg.fit(feats[r_idx], resid[r_idx])
+    else:
+        reg.fit(feats, resid)
 
     return ClassicalBundle(
         name=name,
