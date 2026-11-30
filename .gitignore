@@ -32,9 +32,11 @@ htmlcov/
 .nox/
 
 # Data & artifacts (large / generated)
-data/raw/
-data/processed/
+data/raw/**
+data/processed/**
 data/cache/
+!data/raw/.gitkeep
+!data/processed/.gitkeep
 artifacts/*.pt
 artifacts/*.joblib
 artifacts/*.pkl
