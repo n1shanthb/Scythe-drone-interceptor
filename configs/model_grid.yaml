@@ -29,12 +29,15 @@ sequence_dl:
   horizon: 20
   hidden: 128
   dropout: 0.1
-  batch_size: 512
+  batch_size: 256          # GTX 1650 4GB-safe; auto-lowered if needed
   lr: 0.001
-  epochs: 40
+  epochs: 25
+  patience: 5
   amp_fp16: true
   gru:
     layers: 3
+    bidirectional: false
+    hidden: 128
   tcn:
     channels: [64, 128, 128, 128]
     kernel_size: 3

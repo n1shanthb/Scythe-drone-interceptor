@@ -63,7 +63,16 @@ def _load_raw_flights(raw_dir: Path, cfg: dict) -> list[FlightTrajectory]:
     trajair_root = raw_dir / "trajair"
     if trajair_root.exists():
         print(f"[load] TrajAir under {trajair_root}")
-        for txt in list(trajair_root.rglob("*.txt"))[:50]:
+        # Prefer processed scene files; fall back to any .txt if none found.
+        txts = sorted(
+            p
+            for p in trajair_root.rglob("*.txt")
+            if "processed_data" in p.parts
+        )
+        if not txts:
+            txts = sorted(trajair_root.rglob("*.txt"))
+        print(f"[load] TrajAir scenes={len(txts)}")
+        for txt in txts:
             try:
                 flights.extend(load_trajair_txt(txt))
             except Exception as exc:  # noqa: BLE001
@@ -138,16 +147,23 @@ def build(
         seed=int(cfg.get("seed", 42)),
     )
 
+    default_stride = int(win["stride"])
+    trajair_stride = int(win.get("trajair_stride", default_stride))
+    max_windows = splits_cfg.get("max_windows", {}) or {}
+
     all_samples = []
-    for fl in processed:
+    for i, fl in enumerate(processed):
+        if (i + 1) % 500 == 0:
+            print(f"[windows] {i + 1}/{len(processed)} flights...")
         split = mapping[fl.source_flight_id]
         obs = simulate_radar(fl, cfg=radar_cfg, dt=dt, rng=rng)
+        stride = trajair_stride if fl.source == "trajair" else default_stride
         samples = build_windows_for_flight(
             fl,
             obs,
             history_len=int(win["history_len"]),
             horizon=int(win["horizon"]),
-            stride=int(win["stride"]),
+            stride=stride,
             dt=dt,
             split=split,
         )
@@ -160,18 +176,51 @@ def build(
         f"windows={len(all_samples)}",
     )
 
+    # Cap windows per split for local disk/RAM while preserving flight-ID isolation
+    capped: list = []
+    for split_name in ("train", "val", "test"):
+        subset = [s for s in all_samples if s.split == split_name]
+        cap = int(max_windows.get(split_name, 0) or 0)
+        if cap > 0 and len(subset) > cap:
+            # Sample windows without introducing cross-split flight leakage
+            # (subset already single-split). Prefer covering many flights.
+            by_flight: dict[str, list] = {}
+            for s in subset:
+                by_flight.setdefault(s.source_flight_id, []).append(s)
+            flight_ids = list(by_flight.keys())
+            rng.shuffle(flight_ids)
+            picked = []
+            # Round-robin one window per flight until cap
+            while len(picked) < cap and any(by_flight.values()):
+                for fid in flight_ids:
+                    if len(picked) >= cap:
+                        break
+                    bucket = by_flight.get(fid) or []
+                    if bucket:
+                        picked.append(bucket.pop())
+            subset = picked
+            print(f"[cap] {split_name}: kept {len(subset)} / cap={cap}")
+        capped.extend(subset)
+
+    all_samples = capped
+    leak_report = assert_no_flight_leakage(all_samples)
+
     out_dir.mkdir(parents=True, exist_ok=True)
-    # Save per-split arrays
-    summary = {"n_flights": len(processed), "n_windows": len(all_samples), "splits": {}}
+    summary = {
+        "n_flights": len(processed),
+        "n_windows": len(all_samples),
+        "splits": {},
+        "leak_check": {k: len(v) for k, v in leak_report.items()},
+    }
     for split_name in ("train", "val", "test"):
         subset = [s for s in all_samples if s.split == split_name]
         arrays = windows_to_arrays(subset)
         out_path = out_dir / f"{split_name}.npz"
         np.savez_compressed(
             out_path,
-            x=arrays["x"],
-            y=arrays["y"],
-            mask=arrays["mask"],
+            x=arrays["x"].astype(np.float32),
+            y=arrays["y"].astype(np.float32),
+            mask=arrays["mask"].astype(np.float32),
             regime=arrays["regime"],
             flight_ids=arrays["flight_ids"],
         )
