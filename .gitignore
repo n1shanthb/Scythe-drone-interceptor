@@ -41,6 +41,7 @@ artifacts/*.pt
 artifacts/*.joblib
 artifacts/*.pkl
 artifacts/*.onnx
+artifacts/episodes/
 !artifacts/.gitkeep
 
 # IDE / OS

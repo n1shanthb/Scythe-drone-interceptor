@@ -8,12 +8,19 @@ Incoming drone identification, 3D path prediction, and closed-loop interception 
 2. **Classical baselines** — IMM-EKF + residual XGBoost / RF / SVM
 3. **Sequence DL** — Residual Bi-GRU, Causal TCN, Micro-Transformer (GTX 1650 FP16 + Colab sweep notebook)
 4. **Closed-loop intercept** — 3-DOF dynamics, Pure Pursuit / 3D APN / Predictive Lead-Point, noise×dropout benchmark
+5. **Tactical UI** — Streamlit + Plotly 3D dome / PPI radar with cached engagement playback
 
 ## Quick start (E-drive venv recommended)
 
 ```bash
-E:\Drone intercept\.venv\Scripts\python.exe -m pip install -e ".[dev,ml]"
+E:\Drone intercept\.venv\Scripts\python.exe -m pip install -e ".[dev,ml,ui]"
 E:\Drone intercept\.venv\Scripts\python.exe -m pytest
+```
+
+### Tactical UI
+
+```bash
+E:\Drone intercept\.venv\Scripts\python.exe -m streamlit run app/main.py
 ```
 
 ### Data
