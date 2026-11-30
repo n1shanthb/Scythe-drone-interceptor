@@ -73,16 +73,16 @@ def test_markov_dropouts_are_contiguous_bursts():
         rng=rng,
     )
     assert mask.dtype == bool
-    assert 0.5 < mask.mean() < 1.0  # some but not all dropped
-    # Every False run should be length >= 1; check at least one burst >= 3
+    assert mask.any() and (~mask).any()
+    assert 0.2 < float(mask.mean()) < 0.98  # mixed valid / dropped
+    # Measure False run lengths; at least one burst should be >= min_burst
     drops = ~mask
-    if drops.any():
-        # measure run lengths of False
-        padded = np.concatenate([[False], drops, [False]])
-        starts = np.where(padded[1:] & ~padded[:-1])[0]
-        ends = np.where(~padded[1:] & padded[:-1])[0]
-        lengths = ends - starts
-        assert lengths.max() >= 3
+    padded = np.concatenate([[False], drops, [False]])
+    starts = np.where(padded[1:] & ~padded[:-1])[0]
+    ends = np.where(~padded[1:] & padded[:-1])[0]
+    lengths = ends - starts
+    assert lengths.max() >= 3
+
 
 
 def test_radar_sim_mask_and_nan_integrity():

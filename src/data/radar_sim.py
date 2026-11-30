@@ -85,19 +85,26 @@ def simulate_markov_dropouts(
     max_burst_frames: int,
     rng: np.random.Generator,
 ) -> np.ndarray:
-    """Return boolean mask (True = valid). Contiguous burst dropouts."""
+    """Return boolean mask (True = valid). Contiguous burst dropouts.
+
+    On each valid tick, enter a dropout burst with probability ``p_drop``.
+    Burst length is drawn in ``[min_burst_frames, max_burst_frames]``, then
+    optionally extended one frame at a time with probability ``1 - p_recover``
+    (capped so a single burst cannot exceed ``2 * max_burst_frames``).
+    """
     mask = np.ones(n, dtype=bool)
     i = 0
     while i < n:
-        if mask[i] and rng.random() < p_drop:
+        if rng.random() < p_drop:
             burst = int(rng.integers(min_burst_frames, max_burst_frames + 1))
-            j = min(n, i + burst)
+            # Optional short linger, hard-capped to avoid wiping the track
+            extra = 0
+            max_extra = max_burst_frames
+            while extra < max_extra and rng.random() > p_recover:
+                extra += 1
+            j = min(n, i + burst + extra)
             mask[i:j] = False
             i = j
-            # linger in dropped state with recovery probability each step
-            while i < n and rng.random() > p_recover:
-                mask[i] = False
-                i += 1
         else:
             i += 1
     return mask
