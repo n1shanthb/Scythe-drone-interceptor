@@ -45,10 +45,30 @@ def _stratified_indices(regime: np.ndarray, max_n: int, seed: int) -> np.ndarray
     n = len(regime)
     if max_n <= 0 or n <= max_n:
         return np.arange(n)
-    # StratifiedShuffleSplit needs train_size as count or fraction
-    sss = StratifiedShuffleSplit(n_splits=1, train_size=max_n, random_state=seed)
-    idx, _ = next(sss.split(np.zeros(n), regime))
-    return idx
+    rng = np.random.default_rng(seed)
+    classes, counts = np.unique(regime, return_counts=True)
+    # Guarantee at least one of each present class, then fill proportionally
+    take = {int(c): 1 for c in classes}
+    remaining = max_n - len(classes)
+    if remaining > 0:
+        weights = counts / counts.sum()
+        extra = rng.multinomial(remaining, weights)
+        for c, e in zip(classes, extra):
+            take[int(c)] = min(int(counts[classes.tolist().index(c)]), 1 + int(e))
+    # Adjust if overshoot due to mins
+    total = sum(take.values())
+    while total > max_n:
+        k = max(take, key=take.get)
+        if take[k] > 1:
+            take[k] -= 1
+            total -= 1
+        else:
+            break
+    parts = []
+    for c, k in take.items():
+        cand = np.where(regime == c)[0]
+        parts.append(rng.choice(cand, size=min(k, len(cand)), replace=False))
+    return np.concatenate(parts)
 
 
 def _eval_imm(

@@ -23,7 +23,7 @@ class ResidualGRUForecaster(nn.Module):
         layers: int = 3,
         dropout: float = 0.1,
         horizon: int = 20,
-        bidirectional: bool = False,
+        bidirectional: bool = True,
         with_uncertainty: bool = True,
         num_regimes: int = 5,
     ):

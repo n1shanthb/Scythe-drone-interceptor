@@ -60,3 +60,8 @@ Thumbs.db
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local E-drive tooling
+USE_E_VENV.txt
+pip.ini
+

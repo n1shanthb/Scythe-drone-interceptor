@@ -1,0 +1,44 @@
+{
+  "models": {
+    "gru": {
+      "ade_m": 33.98576736450195,
+      "fde_m": 56.905941009521484,
+      "n": 25000,
+      "regime_acc": 0.57156,
+      "latency_ms": 0.1414404959999956,
+      "regime_f1_macro": 0.5058280462323869,
+      "train_info": {
+        "checkpoint": "E:\\Drone intercept\\artifacts\\seq_gru.pt",
+        "best_val_ade": 32.865657806396484,
+        "epochs_ran": 25
+      }
+    },
+    "tcn": {
+      "ade_m": 25.819368362426758,
+      "fde_m": 37.17335510253906,
+      "n": 25000,
+      "regime_acc": 0.5486,
+      "latency_ms": 0.05622413200093433,
+      "regime_f1_macro": 0.41258439709212186,
+      "train_info": {
+        "checkpoint": "E:\\Drone intercept\\artifacts\\seq_tcn.pt",
+        "best_val_ade": 25.251243591308594,
+        "epochs_ran": 25
+      }
+    },
+    "transformer": {
+      "ade_m": 52.625701904296875,
+      "fde_m": 90.2339096069336,
+      "n": 25000,
+      "regime_acc": 0.16956,
+      "latency_ms": 0.08526841200189665,
+      "regime_f1_macro": 0.139411195901544,
+      "train_info": {
+        "checkpoint": "E:\\Drone intercept\\artifacts\\seq_transformer.pt",
+        "best_val_ade": 50.50619888305664,
+        "epochs_ran": 7
+      }
+    }
+  },
+  "device": "cuda"
+}

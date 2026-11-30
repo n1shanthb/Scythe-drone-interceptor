@@ -59,3 +59,17 @@ paths:
   raw_dir: data/raw
   processed_dir: data/processed
   artifacts_dir: artifacts
+
+models:
+  gru:
+    hidden: 128
+    layers: 3
+    bidirectional: true
+  tcn:
+    channels: [64, 128, 128, 128]
+    kernel_size: 3
+  transformer:
+    d_model: 128
+    nhead: 4
+    layers: 3
+    ff_dim: 256

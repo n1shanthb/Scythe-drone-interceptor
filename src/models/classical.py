@@ -15,7 +15,7 @@ import numpy as np
 from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
 from sklearn.multioutput import MultiOutputRegressor
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import LabelEncoder, StandardScaler
 from sklearn.svm import SVC, SVR
 
 try:
@@ -161,10 +161,14 @@ class ClassicalBundle:
     dt: float = 0.1
     horizon: int = 20
     feature_dim: int = 0
+    label_encoder: Any = None
 
     def predict_regime(self, X: np.ndarray, mask: np.ndarray) -> np.ndarray:
         feats = batch_extract_features(X, mask, lookbacks_s=self.lookbacks_s, dt=self.dt)
-        return self.classifier.predict(feats)
+        pred = self.classifier.predict(feats)
+        if self.label_encoder is not None:
+            pred = self.label_encoder.inverse_transform(pred)
+        return pred
 
     def predict_future(self, X: np.ndarray, mask: np.ndarray) -> np.ndarray:
         feats = batch_extract_features(X, mask, lookbacks_s=self.lookbacks_s, dt=self.dt)
@@ -194,7 +198,7 @@ def _make_classifier(name: ModelName, cfg: dict) -> Any:
             subsample=float(p.get("subsample", 0.9)),
             colsample_bytree=float(p.get("colsample_bytree", 0.9)),
             objective="multi:softprob",
-            num_class=5,
+            # Let XGBoost infer classes from y (handles missing regime ids)
             n_jobs=4,
             tree_method="hist",
             verbosity=0,
@@ -300,7 +304,10 @@ def train_classical(
 
     clf = _make_classifier(name, cfg)
     reg = _make_regressor(name, cfg)
-    clf.fit(feats, regime_train)
+    # Encode regimes to contiguous 0..K-1 (required by XGBoost)
+    label_encoder = LabelEncoder()
+    y_cls = label_encoder.fit_transform(regime_train)
+    clf.fit(feats, y_cls)
 
     # RBF SVR multi-output is O(n^2) per target — subsample residual fit only
     if name == "svm" and len(feats) > 4000:
@@ -317,4 +324,5 @@ def train_classical(
         dt=dt,
         horizon=horizon,
         feature_dim=feats.shape[1],
+        label_encoder=label_encoder,
     )

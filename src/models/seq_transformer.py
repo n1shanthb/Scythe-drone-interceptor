@@ -75,11 +75,13 @@ class CausalTransformerForecaster(nn.Module):
         self, x: torch.Tensor, mask: torch.Tensor | None = None
     ) -> dict[str, torch.Tensor]:
         B, L, _ = x.shape
-        h = self.input_proj(x) * math.sqrt(self.d_model)
+        # Mild scaling (full sqrt(d_model) was unstable on mixed UAV corpora)
+        h = self.input_proj(x) * 0.5
         if mask is None:
             mask = torch.ones(B, L, device=x.device, dtype=x.dtype)
         h = self.miss(h, mask)
         h = h + self.pos[:, :L, :]
+        h = torch.nan_to_num(h, nan=0.0, posinf=10.0, neginf=-10.0)
         # key_padding_mask: True for pads to ignore — inverted validity
         key_pad = mask < 0.5
         # Bool causal mask (same type as key_padding_mask)
@@ -89,11 +91,13 @@ class CausalTransformerForecaster(nn.Module):
         lengths = mask.sum(dim=1).long().clamp(min=1)
         idx = (lengths - 1).view(-1, 1, 1).expand(-1, 1, enc.size(-1))
         last = enc.gather(1, idx).squeeze(1)
+        last = torch.nan_to_num(last, nan=0.0, posinf=10.0, neginf=-10.0)
         out = self.head(last)
         vel_idx = (lengths - 1).view(-1, 1, 1).expand(-1, 1, 3)
         last_vel = x[:, :, 3:6].gather(1, vel_idx).squeeze(1)
+        last_vel = torch.nan_to_num(last_vel, nan=0.0, posinf=50.0, neginf=-50.0)
         dt = 0.1
         steps = torch.arange(1, self.horizon + 1, device=x.device, dtype=x.dtype)
         prior = steps.view(1, -1, 1) * dt * last_vel.unsqueeze(1)
-        out["traj"] = out["traj"] + prior
+        out["traj"] = torch.nan_to_num(out["traj"] + prior, nan=0.0, posinf=1e3, neginf=-1e3)
         return out

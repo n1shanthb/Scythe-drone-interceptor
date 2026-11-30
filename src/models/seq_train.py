@@ -138,15 +138,18 @@ def train_seq_model(
     val_ds = NumpyWindowDataset(
         val_data["x"], val_data["mask"], val_data["y"], val_data["regime"]
     )
+    pin = device.type == "cuda"
     train_loader = DataLoader(
-        train_ds, batch_size=seq_cfg.batch_size, shuffle=True, num_workers=0, pin_memory=True
+        train_ds, batch_size=seq_cfg.batch_size, shuffle=True, num_workers=0, pin_memory=pin
     )
     val_loader = DataLoader(
-        val_ds, batch_size=seq_cfg.batch_size, shuffle=False, num_workers=0, pin_memory=True
+        val_ds, batch_size=seq_cfg.batch_size, shuffle=False, num_workers=0, pin_memory=pin
     )
 
     model = build_seq_model(name, model_cfg, seq_cfg).to(device)
-    opt = torch.optim.AdamW(model.parameters(), lr=seq_cfg.lr, weight_decay=1e-4)
+    # Transformer is more sensitive; use a gentler LR
+    lr = seq_cfg.lr * (0.25 if "transformer" in name else 1.0)
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
     scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and seq_cfg.amp_fp16))
 
     best_ade = float("inf")
@@ -177,9 +180,12 @@ def train_seq_model(
                     regime_w=seq_cfg.regime_loss_weight,
                     uncert_w=seq_cfg.uncertainty_loss_weight,
                 )
+            if not torch.isfinite(loss):
+                opt.zero_grad(set_to_none=True)
+                continue
             scaler.scale(loss).backward()
             scaler.unscale_(opt)
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 0.5)
             scaler.step(opt)
             scaler.update()
             losses.append(parts["total"])
@@ -198,8 +204,15 @@ def train_seq_model(
             f"loss={row['train_loss']:.4f} ADE={row['val_ade']:.3f} "
             f"FDE={row['val_fde']:.3f} reg={row['val_regime_acc']:.3f}"
         )
-        if val_metrics["ade_m"] < best_ade - 1e-4:
-            best_ade = val_metrics["ade_m"]
+        ade_val = val_metrics["ade_m"]
+        if not np.isfinite(ade_val):
+            patience_left -= 1
+            if patience_left <= 0:
+                print(f"  [{name}] early stop at epoch {epoch} (non-finite ADE)")
+                break
+            continue
+        if ade_val < best_ade - 1e-4:
+            best_ade = ade_val
             best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             patience_left = seq_cfg.patience
         else:
