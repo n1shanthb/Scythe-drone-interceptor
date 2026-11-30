@@ -1,0 +1,270 @@
+{
+  "scenarios": 60,
+  "grid": {
+    "pure_pursuit|cv|clean": {
+      "n_total": 60,
+      "n_launched": 60,
+      "hit_rate": 0.9833333333333333,
+      "hit_rate_kill_radius": 0.9833333333333333,
+      "mean_miss_m": 2.341718086784747,
+      "median_miss_m": 2.527940830120599,
+      "p90_miss_m": 3.352843606707961,
+      "mean_tti_s": 8.262711864406779,
+      "reasons": {
+        "asset_breached": 1,
+        "kill": 59
+      }
+    },
+    "pure_pursuit|cv|mild": {
+      "n_total": 60,
+      "n_launched": 60,
+      "hit_rate": 0.9166666666666666,
+      "hit_rate_kill_radius": 0.9166666666666666,
+      "mean_miss_m": 2.4444844593895803,
+      "median_miss_m": 2.6958639101905204,
+      "p90_miss_m": 3.464114698433876,
+      "mean_tti_s": 8.00909090909091,
+      "reasons": {
+        "asset_breached": 4,
+        "kill": 55,
+        "target_path_ended": 1
+      }
+    },
+    "pure_pursuit|cv|harsh": {
+      "n_total": 60,
+      "n_launched": 60,
+      "hit_rate": 0.85,
+      "hit_rate_kill_radius": 0.85,
+      "mean_miss_m": 2.8189545856355678,
+      "median_miss_m": 2.844550630477596,
+      "p90_miss_m": 3.8121688183587215,
+      "mean_tti_s": 8.140196078431373,
+      "reasons": {
+        "asset_breached": 6,
+        "kill": 51,
+        "target_path_ended": 3
+      }
+    },
+    "pure_pursuit|ca|clean": {
+      "n_total": 60,
+      "n_launched": 60,
+      "hit_rate": 0.9833333333333333,
+      "hit_rate_kill_radius": 0.9833333333333333,
+      "mean_miss_m": 2.341718086784747,
+      "median_miss_m": 2.527940830120599,
+      "p90_miss_m": 3.352843606707961,
+      "mean_tti_s": 8.262711864406779,
+      "reasons": {
+        "asset_breached": 1,
+        "kill": 59
+      }
+    },
+    "pure_pursuit|ca|mild": {
+      "n_total": 60,
+      "n_launched": 60,
+      "hit_rate": 0.9166666666666666,
+      "hit_rate_kill_radius": 0.9166666666666666,
+      "mean_miss_m": 2.4444844593895803,
+      "median_miss_m": 2.6958639101905204,
+      "p90_miss_m": 3.464114698433876,
+      "mean_tti_s": 8.00909090909091,
+      "reasons": {
+        "asset_breached": 4,
+        "kill": 55,
+        "target_path_ended": 1
+      }
+    },
+    "pure_pursuit|ca|harsh": {
+      "n_total": 60,
+      "n_launched": 60,
+      "hit_rate": 0.85,
+      "hit_rate_kill_radius": 0.85,
+      "mean_miss_m": 2.8189545856355678,
+      "median_miss_m": 2.844550630477596,
+      "p90_miss_m": 3.8121688183587215,
+      "mean_tti_s": 8.140196078431373,
+      "reasons": {
+        "asset_breached": 6,
+        "kill": 51,
+        "target_path_ended": 3
+      }
+    },
+    "apn|cv|clean": {
+      "n_total": 60,
+      "n_launched": 60,
+      "hit_rate": 0.7666666666666667,
+      "hit_rate_kill_radius": 0.7666666666666667,
+      "mean_miss_m": 4.003918738058579,
+      "median_miss_m": 2.712138626585266,
+      "p90_miss_m": 10.133387405115522,
+      "mean_tti_s": 11.579347826086956,
+      "reasons": {
+        "asset_breached": 7,
+        "kill": 46,
+        "target_path_ended": 7
+      }
+    },
+    "apn|cv|mild": {
+      "n_total": 60,
+      "n_launched": 60,
+      "hit_rate": 0.75,
+      "hit_rate_kill_radius": 0.75,
+      "mean_miss_m": 4.713964189735548,
+      "median_miss_m": 3.0862135240830275,
+      "p90_miss_m": 10.991343659831646,
+      "mean_tti_s": 11.584444444444443,
+      "reasons": {
+        "asset_breached": 7,
+        "kill": 45,
+        "target_path_ended": 8
+      }
+    },
+    "apn|cv|harsh": {
+      "n_total": 60,
+      "n_launched": 60,
+      "hit_rate": 0.5833333333333334,
+      "hit_rate_kill_radius": 0.5833333333333334,
+      "mean_miss_m": 5.681267760293362,
+      "median_miss_m": 3.395362681998468,
+      "p90_miss_m": 12.054667422177161,
+      "mean_tti_s": 12.05,
+      "reasons": {
+        "asset_breached": 10,
+        "kill": 35,
+        "target_path_ended": 15
+      }
+    },
+    "apn|ca|clean": {
+      "n_total": 60,
+      "n_launched": 60,
+      "hit_rate": 0.85,
+      "hit_rate_kill_radius": 0.85,
+      "mean_miss_m": 3.0371152040294334,
+      "median_miss_m": 2.403069911455744,
+      "p90_miss_m": 4.71381329403687,
+      "mean_tti_s": 11.425490196078435,
+      "reasons": {
+        "asset_breached": 3,
+        "kill": 51,
+        "target_path_ended": 6
+      }
+    },
+    "apn|ca|mild": {
+      "n_total": 60,
+      "n_launched": 60,
+      "hit_rate": 0.7666666666666667,
+      "hit_rate_kill_radius": 0.7666666666666667,
+      "mean_miss_m": 4.592572942042468,
+      "median_miss_m": 2.954378221372392,
+      "p90_miss_m": 8.627408231057554,
+      "mean_tti_s": 11.981521739130434,
+      "reasons": {
+        "asset_breached": 6,
+        "kill": 46,
+        "target_path_ended": 8
+      }
+    },
+    "apn|ca|harsh": {
+      "n_total": 60,
+      "n_launched": 60,
+      "hit_rate": 0.5333333333333333,
+      "hit_rate_kill_radius": 0.5333333333333333,
+      "mean_miss_m": 6.668194628141434,
+      "median_miss_m": 3.4269897380666485,
+      "p90_miss_m": 11.687486006804072,
+      "mean_tti_s": 12.795312500000001,
+      "reasons": {
+        "asset_breached": 8,
+        "kill": 32,
+        "target_path_ended": 20
+      }
+    },
+    "predictive_lead|cv|clean": {
+      "n_total": 60,
+      "n_launched": 60,
+      "hit_rate": 0.95,
+      "hit_rate_kill_radius": 0.95,
+      "mean_miss_m": 2.2212668969565454,
+      "median_miss_m": 2.174897574273968,
+      "p90_miss_m": 3.416089210028767,
+      "mean_tti_s": 7.575438596491227,
+      "reasons": {
+        "asset_breached": 2,
+        "kill": 57,
+        "target_path_ended": 1
+      }
+    },
+    "predictive_lead|cv|mild": {
+      "n_total": 60,
+      "n_launched": 60,
+      "hit_rate": 0.9333333333333333,
+      "hit_rate_kill_radius": 0.9333333333333333,
+      "mean_miss_m": 2.464419946068241,
+      "median_miss_m": 2.5778159732706776,
+      "p90_miss_m": 3.449588762501158,
+      "mean_tti_s": 7.626785714285715,
+      "reasons": {
+        "asset_breached": 2,
+        "kill": 56,
+        "target_path_ended": 2
+      }
+    },
+    "predictive_lead|cv|harsh": {
+      "n_total": 60,
+      "n_launched": 60,
+      "hit_rate": 0.8833333333333333,
+      "hit_rate_kill_radius": 0.8833333333333333,
+      "mean_miss_m": 2.9750002879160626,
+      "median_miss_m": 3.1573474475701993,
+      "p90_miss_m": 3.8906400692556695,
+      "mean_tti_s": 8.371698113207547,
+      "reasons": {
+        "asset_breached": 3,
+        "kill": 53,
+        "target_path_ended": 4
+      }
+    },
+    "predictive_lead|ca|clean": {
+      "n_total": 60,
+      "n_launched": 60,
+      "hit_rate": 1.0,
+      "hit_rate_kill_radius": 1.0,
+      "mean_miss_m": 1.950344986061089,
+      "median_miss_m": 1.9253632694157696,
+      "p90_miss_m": 3.2845542640637486,
+      "mean_tti_s": 7.209166666666666,
+      "reasons": {
+        "kill": 60
+      }
+    },
+    "predictive_lead|ca|mild": {
+      "n_total": 60,
+      "n_launched": 60,
+      "hit_rate": 0.95,
+      "hit_rate_kill_radius": 0.95,
+      "mean_miss_m": 2.892290024574351,
+      "median_miss_m": 3.0306646625509606,
+      "p90_miss_m": 3.3915454519858517,
+      "mean_tti_s": 8.938596491228072,
+      "reasons": {
+        "asset_breached": 3,
+        "kill": 57
+      }
+    },
+    "predictive_lead|ca|harsh": {
+      "n_total": 60,
+      "n_launched": 60,
+      "hit_rate": 0.8,
+      "hit_rate_kill_radius": 0.8,
+      "mean_miss_m": 3.1327378754880413,
+      "median_miss_m": 3.1064646167283874,
+      "p90_miss_m": 3.978248183838644,
+      "mean_tti_s": 9.029166666666667,
+      "reasons": {
+        "asset_breached": 2,
+        "kill": 48,
+        "target_path_ended": 10
+      }
+    }
+  }
+}
