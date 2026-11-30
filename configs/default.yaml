@@ -1,0 +1,56 @@
+# Core simulation / dataset defaults for Milestone 1+
+
+seed: 42
+
+frames:
+  sample_hz: 10.0          # tactical radar tick rate
+  dt: 0.1                  # seconds
+  origin_lat_deg: 40.5864  # Pittsburgh-Butler area (TrajAir / M100 vicinity)
+  origin_lon_deg: -80.2352
+  origin_alt_m: 380.0
+
+window:
+  history_len: 30          # L = 3.0 s @ 10 Hz
+  horizon: 20              # H = 2.0 s forecast
+  stride: 5                # sliding-window stride (frames)
+
+splits:
+  train_frac: 0.70
+  val_frac: 0.15
+  test_frac: 0.15
+  group_key: source_flight_id
+
+radar:
+  sigma_r_m: 2.5
+  sigma_theta_deg: 0.5
+  sigma_phi_deg: 0.5
+  sigma_vr_mps: 0.5
+  glint_prob: 0.02
+  glint_scale: 8.0
+  dropout:
+    p_drop: 0.08           # probability of entering dropout burst
+    p_recover: 0.35        # probability of recovering each tick while dropped
+    min_burst_frames: 3
+    max_burst_frames: 20
+
+maneuvers:
+  a_max_mps2: 18.0
+  weave_amp_m: 12.0
+  weave_period_s: 2.5
+  dive_rate_mps: 8.0
+  pop_up_m: 15.0
+
+interceptor:
+  v_max_mps: 55.0
+  a_max_g: 6.0
+  actuator_tau_s: 0.12
+  kill_radius_m: 3.5
+  launch_range_m: 600.0
+  protected_dome_m: 50.0
+  max_flight_time_s: 25.0
+  physics_dt: 0.05
+
+paths:
+  raw_dir: data/raw
+  processed_dir: data/processed
+  artifacts_dir: artifacts

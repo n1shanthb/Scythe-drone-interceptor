@@ -1,0 +1,45 @@
+# Hyperparameter grids (used from Milestone 2 onward)
+
+imm_ekf:
+  models: [cv, ca, ct]
+  process_noise_q: 1.5
+  meas_noise_scale: 1.0
+  gate_chi2: 9.21
+
+classical:
+  feature_lookbacks_s: [0.5, 1.5, 3.0]
+  xgboost:
+    n_estimators: 300
+    max_depth: 6
+    learning_rate: 0.05
+    subsample: 0.9
+    colsample_bytree: 0.9
+  random_forest:
+    n_estimators: 200
+    max_depth: 12
+    min_samples_leaf: 4
+  svm:
+    kernel: rbf
+    C: 2.0
+    gamma: scale
+
+sequence_dl:
+  input_dim: 12
+  history_len: 30
+  horizon: 20
+  hidden: 128
+  dropout: 0.1
+  batch_size: 512
+  lr: 0.001
+  epochs: 40
+  amp_fp16: true
+  gru:
+    layers: 3
+  tcn:
+    channels: [64, 128, 128, 128]
+    kernel_size: 3
+  transformer:
+    d_model: 128
+    nhead: 4
+    layers: 3
+    ff_dim: 256
