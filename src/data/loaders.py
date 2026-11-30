@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator
@@ -83,10 +84,15 @@ def load_m100_csv(
     origin_alt: float = 0.0,
     min_frames: int = 30,
 ) -> list[FlightTrajectory]:
-    """Load CMU AirLab DJI Matrice 100 consolidated flights.csv."""
+    """Load CMU AirLab DJI Matrice 100 consolidated flights.csv.
+
+    Official CSV uses:
+    ``position_x`` = longitude (deg), ``position_y`` = latitude (deg),
+    ``position_z`` = altitude MSL (m), plus ``velocity_{x,y,z}``.
+    The ``altitude`` column is commanded cruise altitude, not GPS height.
+    """
     path = Path(path)
-    df = pd.read_csv(path)
-    # Column names vary slightly across releases; normalize.
+    df = pd.read_csv(path, low_memory=False)
     colmap = {c.lower().strip(): c for c in df.columns}
 
     def col(*names: str) -> str:
@@ -96,50 +102,78 @@ def load_m100_csv(
         raise KeyError(f"None of {names} found in {list(df.columns)}")
 
     flight_col = col("flight")
-    lat_col = col("latitude", "lat", "gps_lat")
-    lon_col = col("longitude", "lon", "gps_lon", "long")
-    alt_col = col("altitude", "alt", "gps_alt", "height")
     time_col = col("time", "timestamp", "time_boot_ms", "t")
 
-    # Optional direct velocity columns
-    has_vel = all(
-        k in colmap
-        for k in ("velocity_north", "velocity_east", "velocity_down")
-    ) or all(k in colmap for k in ("vn", "ve", "vd"))
+    # Prefer explicit lat/lon; fall back to AirLab position_x/y/z convention.
+    has_latlon = "latitude" in colmap or "lat" in colmap
+    if has_latlon:
+        lat_col = col("latitude", "lat", "gps_lat")
+        lon_col = col("longitude", "lon", "gps_lon", "long")
+        alt_col = col("gps_alt", "position_z", "alt", "height")
+    else:
+        # position_x=lon, position_y=lat, position_z=MSL alt
+        lon_col = col("position_x", "longitude", "lon")
+        lat_col = col("position_y", "latitude", "lat")
+        alt_col = col("position_z", "gps_alt")
+
+    has_ned_vel = all(k in colmap for k in ("velocity_north", "velocity_east", "velocity_down"))
+    has_xyz_vel = all(k in colmap for k in ("velocity_x", "velocity_y", "velocity_z"))
 
     flights: list[FlightTrajectory] = []
     for flight_id, g in df.groupby(flight_col, sort=True):
-        g = g.sort_values(time_col)
-        if len(g) < min_frames:
-            continue
+        g = g.sort_values(time_col).copy()
         lat = g[lat_col].to_numpy(dtype=np.float64)
         lon = g[lon_col].to_numpy(dtype=np.float64)
         alt = g[alt_col].to_numpy(dtype=np.float64)
+        # Drop invalid GPS rows (zeros / NaN)
+        valid = (
+            np.isfinite(lat)
+            & np.isfinite(lon)
+            & np.isfinite(alt)
+            & (np.abs(lat) > 1e-3)
+            & (np.abs(lon) > 1e-3)
+        )
+        g = g.loc[valid]
+        lat, lon, alt = lat[valid], lon[valid], alt[valid]
+        if len(g) < min_frames:
+            continue
+
         e, n, u = geodetic_to_enu(lat, lon, alt, origin_lat, origin_lon, origin_alt)
         pos = np.column_stack([e, n, u])
 
         t_raw = g[time_col].to_numpy(dtype=np.float64)
-        # Heuristic: ms timestamps vs seconds
         if np.nanmedian(np.diff(t_raw)) > 5.0:
             t = (t_raw - t_raw[0]) / 1000.0
         else:
             t = t_raw - t_raw[0]
 
-        if has_vel:
-            try:
-                vn = g[col("velocity_north", "vn")].to_numpy(dtype=np.float64)
-                ve = g[col("velocity_east", "ve")].to_numpy(dtype=np.float64)
-                vd = g[col("velocity_down", "vd")].to_numpy(dtype=np.float64)
-                vel = np.column_stack([ve, vn, -vd])  # ENU: up = -down
-            except KeyError:
-                dt = float(np.median(np.diff(t))) if len(t) > 1 else 0.2
-                vel = finite_diff_velocity(pos, max(dt, 1e-3))
-        else:
-            dt = float(np.median(np.diff(t))) if len(t) > 1 else 0.2
-            vel = finite_diff_velocity(pos, max(dt, 1e-3))
-
         dt = float(np.median(np.diff(t))) if len(t) > 1 else 0.2
-        acc = _accel_from_vel(vel, max(dt, 1e-3))
+        dt = max(dt, 1e-3)
+        if has_ned_vel:
+            vn = g[col("velocity_north")].to_numpy(dtype=np.float64)
+            ve = g[col("velocity_east")].to_numpy(dtype=np.float64)
+            vd = g[col("velocity_down")].to_numpy(dtype=np.float64)
+            vel = np.column_stack([ve, vn, -vd])
+        elif has_xyz_vel:
+            # AirLab export: treat velocity_x/y/z as local ENU-like components.
+            vx = g[col("velocity_x")].to_numpy(dtype=np.float64)
+            vy = g[col("velocity_y")].to_numpy(dtype=np.float64)
+            vz = g[col("velocity_z")].to_numpy(dtype=np.float64)
+            vel = np.column_stack([vx, vy, vz])
+        else:
+            vel = finite_diff_velocity(pos, dt)
+
+        acc = _accel_from_vel(vel, dt)
+        if "linear_acceleration_x" in colmap:
+            # Prefer measured specific force / accel when present (still ENU-ish)
+            ax = g[col("linear_acceleration_x")].to_numpy(dtype=np.float64)
+            ay = g[col("linear_acceleration_y")].to_numpy(dtype=np.float64)
+            az = g[col("linear_acceleration_z")].to_numpy(dtype=np.float64)
+            # Remove gravity bias approx on z if magnitude ~9.8
+            if np.nanmedian(np.abs(az)) > 5.0:
+                az = az + 9.81
+            acc = np.column_stack([ax, ay, az])
+
         speed = np.linalg.norm(vel, axis=1)
         regime = np.where(
             speed < 1.5,
@@ -162,32 +196,63 @@ def load_m100_csv(
     return flights
 
 
+_LEICA_MEAS = re.compile(
+    r"^3,(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+),.*?"
+    r"%R1P,0,\d+:(\d+),([-\d.]+),([-\d.]+),([-\d.]+),",
+    re.MULTILINE,
+)
+
+
+def parse_uzh_leica_text(text: str) -> np.ndarray:
+    """Parse raw Leica MS60 log text into (N, 4) array: t_unix, x, y, z meters."""
+    from datetime import datetime
+
+    rows: list[tuple[float, float, float, float]] = []
+    for m in _LEICA_MEAS.finditer(text):
+        if m.group(2) not in {"0", "1284"}:
+            continue
+        ts = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S.%f").timestamp()
+        x, y, z = float(m.group(3)), float(m.group(4)), float(m.group(5))
+        if x == 0.0 and y == 0.0 and z == 0.0:
+            continue
+        rows.append((ts, x, y, z))
+    if not rows:
+        return np.zeros((0, 4), dtype=np.float64)
+    return np.asarray(rows, dtype=np.float64)
+
+
 def load_uzh_fpv_gt(
     path: str | Path,
     *,
     flight_id: str | None = None,
     min_frames: int = 30,
 ) -> FlightTrajectory:
-    """Load a UZH-FPV groundtruth.txt (timestamp tx ty tz qx qy qz qw)."""
+    """Load UZH-FPV ground truth from aligned GT text or raw Leica MS60 log."""
     path = Path(path)
-    data = np.loadtxt(path, comments="#")
-    if data.ndim == 1:
-        data = data.reshape(1, -1)
-    if data.shape[1] < 4:
-        raise ValueError(f"Expected at least t,x,y,z columns in {path}")
+    raw = path.read_text(encoding="utf-8", errors="ignore")
 
-    t = data[:, 0] - data[0, 0]
-    # UZH uses metric local frame; treat as ENU-like (x,y,z)
-    pos = data[:, 1:4].astype(np.float64)
-    if len(pos) < min_frames:
-        raise ValueError(f"Too few frames in {path}: {len(pos)}")
+    if "%R1P" in raw or "leica" in path.name.lower():
+        arr = parse_uzh_leica_text(raw)
+        if len(arr) < min_frames:
+            raise ValueError(f"Too few Leica samples in {path}: {len(arr)}")
+        t = arr[:, 0] - arr[0, 0]
+        pos = arr[:, 1:4]
+    else:
+        data = np.loadtxt(path, comments="#")
+        if data.ndim == 1:
+            data = data.reshape(1, -1)
+        if data.shape[1] < 4:
+            raise ValueError(f"Expected at least t,x,y,z columns in {path}")
+        t = data[:, 0] - data[0, 0]
+        pos = data[:, 1:4].astype(np.float64)
+        if len(pos) < min_frames:
+            raise ValueError(f"Too few frames in {path}: {len(pos)}")
 
     dt = float(np.median(np.diff(t))) if len(t) > 1 else 0.01
     vel = finite_diff_velocity(pos, max(dt, 1e-4))
     acc = _accel_from_vel(vel, max(dt, 1e-4))
-    # Racing sequences default to evasive_jink
     regime = np.full(len(t), REGIME_LABELS["evasive_jink"], dtype=np.int64)
-    fid = flight_id or f"uzh_{path.stem}"
+    fid = flight_id or f"uzh_{path.parent.name if path.stem == 'leica' else path.stem}"
     return FlightTrajectory(
         source_flight_id=fid,
         source="uzh_fpv",
@@ -201,9 +266,9 @@ def load_uzh_fpv_gt(
 
 
 def iter_uzh_fpv_dir(root: str | Path, **kwargs) -> Iterator[FlightTrajectory]:
-    """Yield all groundtruth*.txt / *.csv under a UZH-FPV extract directory."""
+    """Yield trajectories from groundtruth*.txt or raw leica.txt extracts."""
     root = Path(root)
-    patterns = ("**/groundtruth*.txt", "**/leica*.txt", "**/*_gt.txt")
+    patterns = ("**/groundtruth*.txt", "**/leica.txt", "**/leica*.txt", "**/*_gt.txt")
     seen: set[Path] = set()
     for pattern in patterns:
         for p in root.glob(pattern):
@@ -223,22 +288,20 @@ def load_trajair_txt(
     speed_scale: float = 0.35,
     min_frames: int = 30,
 ) -> list[FlightTrajectory]:
-    """Load a TrajAir processed day file (airport-centered meters).
+    """Load a TrajAir processed scene file.
 
-    TrajAir processed files typically contain columns:
-    frame_id, aircraft_id, x, y, z, ...
-    We scale velocities via position differencing after optional geometric
-    downscaling of GA speeds into Group-1/2 UAV ranges.
+    Processed TrajAir columns are:
+    ``frame, aircraft_id, x_km, y_km, z_km, wind_x, wind_y`` at 1 Hz.
+    Positions are converted to meters then optionally downscaled into a
+    Group-1/2 UAV kinematic envelope via ``speed_scale``.
     """
     path = Path(path)
-    # Flexible whitespace / comma reader
     try:
         df = pd.read_csv(path, sep=None, engine="python", header=None)
     except Exception:
-        df = pd.read_csv(path, delim_whitespace=True, header=None)
+        df = pd.read_csv(path, sep=r"\s+", engine="python", header=None)
 
     if df.shape[1] < 5:
-        # Try with header
         df = pd.read_csv(path, sep=None, engine="python")
         cols = {c.lower(): c for c in df.columns}
         id_col = cols.get("aircraft_id", cols.get("id", df.columns[1]))
@@ -247,7 +310,6 @@ def load_trajair_txt(
         z_col = cols.get("z", df.columns[4])
         t_col = cols.get("frame", cols.get("time", df.columns[0]))
     else:
-        # frame, id, x, y, z, ...
         t_col, id_col, x_col, y_col, z_col = 0, 1, 2, 3, 4
 
     flights: list[FlightTrajectory] = []
@@ -257,22 +319,19 @@ def load_trajair_txt(
             continue
         t_raw = g[t_col].to_numpy(dtype=np.float64)
         t = t_raw - t_raw[0]
-        # If frame indices at ~1 Hz, keep as seconds
-        if np.nanmedian(np.diff(t_raw)) > 5:
-            t = (t_raw - t_raw[0])  # already frame deltas ~1s
-        pos = np.column_stack(
+        # TrajAir processed x/y/z are in kilometers
+        pos_m = np.column_stack(
             [
-                g[x_col].to_numpy(dtype=np.float64) * speed_scale,
-                g[y_col].to_numpy(dtype=np.float64) * speed_scale,
-                g[z_col].to_numpy(dtype=np.float64) * speed_scale,
+                g[x_col].to_numpy(dtype=np.float64) * 1000.0,
+                g[y_col].to_numpy(dtype=np.float64) * 1000.0,
+                g[z_col].to_numpy(dtype=np.float64) * 1000.0,
             ]
         )
-        # Time scale to preserve realistic UAV speeds after spatial scale
+        pos = pos_m * speed_scale
         t = t * speed_scale
         dt = float(np.median(np.diff(t))) if len(t) > 1 else 1.0
         vel = finite_diff_velocity(pos, max(dt, 1e-3))
         acc = _accel_from_vel(vel, max(dt, 1e-3))
-        # Fixed-wing glide default; steep descent -> terminal_dive
         vz = vel[:, 2]
         regime = np.where(
             vz < -3.0,

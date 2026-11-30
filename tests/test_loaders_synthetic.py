@@ -24,7 +24,7 @@ def test_synthetic_kinds_have_expected_regimes():
 
 
 def test_load_m100_from_tiny_fixture(tmp_path: Path):
-    # Minimal M100-like CSV
+    # Official AirLab column naming: position_x=lon, position_y=lat, position_z=MSL
     rows = []
     for flight in (1, 2):
         for i in range(40):
@@ -32,12 +32,13 @@ def test_load_m100_from_tiny_fixture(tmp_path: Path):
                 {
                     "flight": flight,
                     "time": i * 0.2,
-                    "latitude": 40.50 + 0.0001 * i,
-                    "longitude": -80.20,
-                    "altitude": 50.0 + 0.1 * i,
-                    "velocity_north": 2.0,
-                    "velocity_east": 1.0,
-                    "velocity_down": 0.0,
+                    "position_x": -80.20,
+                    "position_y": 40.50 + 0.0001 * i,
+                    "position_z": 50.0 + 0.1 * i,
+                    "velocity_x": 1.0,
+                    "velocity_y": 2.0,
+                    "velocity_z": 0.0,
+                    "altitude": 25,
                 }
             )
     path = tmp_path / "flights.csv"
@@ -59,3 +60,23 @@ def test_load_uzh_gt_txt(tmp_path: Path):
     assert fl.source == "uzh_fpv"
     assert fl.n_frames == 50
     assert fl.regime[0] == REGIME_LABELS["evasive_jink"]
+
+
+def test_load_uzh_leica_log(tmp_path: Path):
+    from src.data.loaders import parse_uzh_leica_text
+
+    lines = []
+    for i in range(40):
+        ts = f"2018-10-29 14:37:{11 + i // 60:02d}.{(631 + i * 50) % 1000:03d}"
+        x, y, z = 7.7 + 0.05 * i, 0.4 - 0.02 * i, -0.75
+        lines.append(
+            f"3,{ts},%R1Q,2082,8:10000,1,{ts},%R1P,0,8:0,{x},{y},{z},0,0,0,0\n"
+        )
+    text = "".join(lines)
+    arr = parse_uzh_leica_text(text)
+    assert len(arr) == 40
+    path = tmp_path / "leica.txt"
+    path.write_text(text, encoding="utf-8")
+    fl = load_uzh_fpv_gt(path, flight_id="uzh_leica_test")
+    assert fl.n_frames == 40
+    assert fl.source == "uzh_fpv"

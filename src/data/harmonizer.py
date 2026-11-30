@@ -100,15 +100,38 @@ def translate_relative_to_asset(
     return out
 
 
+def place_inbound_toward_origin(
+    flight: FlightTrajectory,
+    *,
+    end_offset_xy: tuple[float, float] = (50.0, 0.0),
+) -> FlightTrajectory:
+    """Translate so the final XY is near the defended asset.
+
+    Real logs (M100 GPS, TrajAir runway frame, UZH Leica) live in arbitrary
+    local/geodetic frames. Recenter them as inbound tracks ending near origin
+    so radar range/engagement geometry is meaningful.
+    """
+    out = flight.copy()
+    out.position[:, 0] -= out.position[-1, 0] - end_offset_xy[0]
+    out.position[:, 1] -= out.position[-1, 1] - end_offset_xy[1]
+    # Keep altitude as-is (already meters); clamp floor slightly above ground
+    out.position[:, 2] = np.maximum(out.position[:, 2], 2.0)
+    out.meta = {**out.meta, "placed_inbound": True}
+    return out
+
+
 def harmonize_flight(
     flight: FlightTrajectory,
     *,
     dt: float = 0.1,
     randomize_yaw: bool = True,
+    place_inbound: bool = True,
     rng: np.random.Generator | None = None,
 ) -> FlightTrajectory:
-    """Full Milestone-1 harmonization: resample + optional yaw randomization."""
+    """Full Milestone-1 harmonization: resample, recenter, optional yaw spin."""
     resampled = resample_trajectory(flight, dt=dt)
+    if place_inbound:
+        resampled = place_inbound_toward_origin(resampled)
     if randomize_yaw:
         resampled = randomize_entry_geometry(resampled, rng=rng)
     return resampled
