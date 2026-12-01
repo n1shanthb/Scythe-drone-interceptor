@@ -9,6 +9,7 @@ import { InterceptorCraft } from "./InterceptorCraft";
 import { BlastEffect } from "./BlastEffect";
 import { PredictionRibbon } from "./PredictionRibbon";
 import { CameraDirector } from "./CameraDirector";
+import { TacticalReticles } from "./TacticalReticles";
 import type { Vec3 } from "../types";
 
 export function SimulationController() {
@@ -33,6 +34,8 @@ export function SimulationController() {
   const [trailTick, setTrailTick] = useState(0);
   const [targetVisible, setTargetVisible] = useState(true);
   const [launching, setLaunching] = useState(true);
+  const [rangeM, setRangeM] = useState(0);
+  const [closingMps, setClosingMps] = useState(0);
 
   useEffect(() => {
     launched.current = false;
@@ -88,6 +91,8 @@ export function SimulationController() {
       setTrailTick((n) => n + 1);
       setTargetVisible(!(blasting && ep.hit));
       setLaunching(time < 0.4);
+      setRangeM(ep.range_m[i0] ?? 0);
+      setClosingMps(ep.closing_mps[i0] ?? 0);
     }
 
     if (!muted && !launched.current && time > 0.02) {
@@ -132,10 +137,16 @@ export function SimulationController() {
         targetPos={targetPos.current}
         interceptorPos={intPos.current}
         impactPos={impactPos.current}
+        launching={launching}
       />
-      {targetTrailPts.length > 1 && (
-        <TargetTrailLine points={targetTrailPts} />
-      )}
+      <TacticalReticles
+        targetPos={targetPos.current}
+        interceptorPos={intPos.current}
+        rangeM={rangeM}
+        closingMps={closingMps}
+        visibleTarget={targetVisible}
+      />
+      {targetTrailPts.length > 1 && <TargetTrailLine points={targetTrailPts} />}
     </>
   );
 }
