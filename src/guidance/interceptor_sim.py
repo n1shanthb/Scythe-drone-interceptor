@@ -15,12 +15,21 @@ from typing import Any
 
 import numpy as np
 
-from src.guidance.dynamics import InterceptorConfig, launch_state, step_interceptor
+from src.guidance.dynamics import (
+    DEFAULT_LAUNCH_ORIGIN_ENU,
+    InterceptorConfig,
+    InterceptorState,
+    launch_state,
+    step_interceptor,
+)
 from src.guidance.engagement import EngagementConfig, _resample_path
 from src.guidance.laws import make_guidance
 from src.guidance.metrics import miss_distance
 from src.guidance.predictors import list_available_predictors, make_rich_predictor
 from src.utils.io import load_yaml
+
+# Keep recording target/interceptor after kill so the UI can play wreckage fall.
+POST_HIT_HOLD_S = 2.5
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -74,6 +83,7 @@ class Episode:
     interceptor: np.ndarray  # (T, 3)
     interceptor_vel: np.ndarray  # (T, 3)
     predicted: np.ndarray  # (T, H, 3) absolute predicted path at each step
+    interceptor_acc: np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))
     predicted_std: np.ndarray | None = None  # (T, H, 3) model σ if available
     range_m: np.ndarray = field(default_factory=lambda: np.zeros(0))
     closing_mps: np.ndarray = field(default_factory=lambda: np.zeros(0))
@@ -87,6 +97,9 @@ class Episode:
     reason: str = ""
     meta: dict[str, Any] = field(default_factory=dict)
     inference_latency_ms: float = 0.0
+    launch_origin: np.ndarray = field(
+        default_factory=lambda: DEFAULT_LAUNCH_ORIGIN_ENU.copy()
+    )
 
     @property
     def n_frames(self) -> int:
@@ -107,6 +120,11 @@ class Episode:
             "radar_valid": self.radar_valid[: i + 1],
             "interceptor": self.interceptor[: i + 1],
             "interceptor_vel_now": self.interceptor_vel[i],
+            "interceptor_acc_now": (
+                self.interceptor_acc[i]
+                if len(self.interceptor_acc) > i
+                else np.zeros(3)
+            ),
             "predicted_now": self.predicted[i],
             "predicted_std_now": None
             if self.predicted_std is None
@@ -222,9 +240,13 @@ def run_episode(
         max_flight_time_s=float(icfg.get("max_flight_time_s", 25.0)),
         interceptor=InterceptorConfig(
             v_max_mps=float(icfg.get("v_max_mps", 55.0)),
-            a_max_g=float(icfg.get("a_max_g", 6.0)),
+            a_max_g=float(icfg.get("a_max_g", 8.0)),
             actuator_tau_s=float(icfg.get("actuator_tau_s", 0.12)),
             physics_dt=float(icfg.get("physics_dt", 0.05)),
+            boost_duration_s=float(icfg.get("boost_duration_s", 0.45)),
+            boost_accel_mps2=float(icfg.get("boost_accel_mps2", 95.0)),
+            pitch_over_duration_s=float(icfg.get("pitch_over_duration_s", 0.85)),
+            launch_elev_deg=float(icfg.get("launch_elev_deg", 62.0)),
         ),
         pos_noise_sigma_m=float(noise["pos_noise_sigma_m"]),
         vel_noise_sigma_mps=float(noise["vel_noise_sigma_mps"]),
@@ -250,8 +272,9 @@ def run_episode(
     dt = eng.interceptor.physics_dt
     truth_hi = _resample_path(truth, dt_tgt, dt)
     tgt_vel = np.gradient(truth_hi, dt, axis=0)
-    origin = np.zeros(3)
-    ranges0 = np.linalg.norm(truth_hi - origin.reshape(1, 3), axis=1)
+    asset_origin = np.zeros(3)
+    launch_origin = DEFAULT_LAUNCH_ORIGIN_ENU.copy()
+    ranges0 = np.linalg.norm(truth_hi - asset_origin.reshape(1, 3), axis=1)
     enter = np.where(ranges0 <= eng.launch_range_m)[0]
     if len(enter) == 0:
         T = len(truth_hi)
@@ -263,6 +286,7 @@ def run_episode(
             radar_valid=np.ones(T, dtype=bool),
             interceptor=np.zeros((T, 3)),
             interceptor_vel=np.zeros((T, 3)),
+            interceptor_acc=np.zeros((T, 3)),
             predicted=np.repeat(truth_hi[:, None, :], 20, axis=1),
             range_m=ranges0,
             closing_mps=np.zeros(T),
@@ -275,16 +299,15 @@ def run_episode(
             time_to_intercept_s=None,
             reason="never_in_launch_range",
             meta={"regime": regime, "predictor": predictor, "guidance": guidance, "radar": radar_key},
+            launch_origin=launch_origin,
         )
 
     t0 = int(enter[0])
-    state = launch_state(truth_hi[t0], launch_origin=origin, cfg=eng.interceptor)
+    state = launch_state(truth_hi[t0], launch_origin=launch_origin, cfg=eng.interceptor)
     max_steps = int(eng.max_flight_time_s / dt)
+    post_hit_steps = int(POST_HIT_HOLD_S / dt)
 
-    ts, trues, vels, obs_list, valid, ints, int_vels, preds, pred_stds, rngs, closes = (
-        [],
-        [],
-        [],
+    ts, trues, vels, obs_list, valid, ints, int_vels, int_accs = (
         [],
         [],
         [],
@@ -294,11 +317,16 @@ def run_episode(
         [],
         [],
     )
+    preds: list[np.ndarray] = []
+    pred_stds: list[np.ndarray | None] = []
+    rngs: list[float] = []
+    closes: list[float] = []
     last_obs_pos = truth_hi[t0].copy()
     last_obs_vel = tgt_vel[t0].copy()
     hist = [last_obs_pos.copy()]
     hit = False
     t_hit = None
+    closest_idx = 0
     reason = "timeout"
     lat_ms_acc = 0.0
     n_pred = 0
@@ -306,53 +334,80 @@ def run_episode(
     pred_stride = max(1, int(round(dt_tgt / max(dt, 1e-9))))
     last_pred = np.repeat(last_obs_pos.reshape(1, 3), 20, axis=0)
     last_pred_std: np.ndarray | None = None
+    post_hit_left = -1
+    wreck_pos = truth_hi[t0].copy()
+    wreck_vel = tgt_vel[t0].copy()
 
     for k in range(max_steps):
         ti = min(t0 + k, len(truth_hi) - 1)
-        true_pos = truth_hi[ti]
-        true_vel = tgt_vel[ti]
-        dropped = rng.random() < eng.dropout_prob
-        if dropped:
-            obs_pos, obs_vel = last_obs_pos, last_obs_vel
+        if hit and post_hit_left >= 0:
+            # Ballistic flaming wreckage after proximity kill.
+            wreck_vel = wreck_vel + np.array([0.0, 0.0, -9.80665]) * dt
+            wreck_pos = wreck_pos + wreck_vel * dt
+            if wreck_pos[2] < 0.5:
+                wreck_pos[2] = 0.5
+                wreck_vel *= 0.0
+            true_pos = wreck_pos.copy()
+            true_vel = wreck_vel.copy()
+            obs_pos = true_pos.copy()
+            obs_vel = true_vel.copy()
             is_valid = False
-        else:
-            obs_pos = true_pos + rng.normal(0.0, eng.pos_noise_sigma_m, size=3)
-            obs_vel = true_vel + rng.normal(0.0, eng.vel_noise_sigma_mps, size=3)
-            last_obs_pos, last_obs_vel = obs_pos.copy(), obs_vel.copy()
-            is_valid = True
-        hist.append(obs_pos.copy())
-        if len(hist) > 40:
-            hist = hist[-40:]
-
-        if k % pred_stride == 0:
-            t_inf0 = time.perf_counter()
-            rich = predictor_fn(obs_pos, obs_vel, np.stack(hist))
-            lat_ms_acc += (time.perf_counter() - t_inf0) * 1000.0
-            n_pred += 1
-            if isinstance(rich, tuple):
-                pred, pred_std = rich
-            else:
-                pred, pred_std = rich, None
-            pred = np.asarray(pred, dtype=np.float64)
-            if pred.ndim == 2 and pred.shape[0] >= 1 and np.linalg.norm(pred[0]) < 5.0:
-                pred = obs_pos.reshape(1, 3) + pred
-            if pred_std is not None:
-                pred_std = np.asarray(pred_std, dtype=np.float64)
-            last_pred = pred
-            last_pred_std = pred_std
-        else:
+            # Freeze spent interceptor at kill point.
+            a_cmd = np.zeros(3)
+            state = InterceptorState(
+                position=state.position.copy(),
+                velocity=np.zeros(3),
+                accel=np.zeros(3),
+                flight_time_s=state.flight_time_s + dt,
+                boost_dir=state.boost_dir,
+            )
             pred = last_pred
             pred_std = last_pred_std
+        else:
+            true_pos = truth_hi[ti]
+            true_vel = tgt_vel[ti]
+            dropped = rng.random() < eng.dropout_prob
+            if dropped:
+                obs_pos, obs_vel = last_obs_pos, last_obs_vel
+                is_valid = False
+            else:
+                obs_pos = true_pos + rng.normal(0.0, eng.pos_noise_sigma_m, size=3)
+                obs_vel = true_vel + rng.normal(0.0, eng.vel_noise_sigma_mps, size=3)
+                last_obs_pos, last_obs_vel = obs_pos.copy(), obs_vel.copy()
+                is_valid = True
+            hist.append(obs_pos.copy())
+            if len(hist) > 40:
+                hist = hist[-40:]
 
-        a_cmd = guidance_law(
-            state.position,
-            state.velocity,
-            obs_pos,
-            obs_vel,
-            predicted_path=pred,
-            dt=dt,
-        )
-        state = step_interceptor(state, a_cmd, cfg=eng.interceptor)
+            if k % pred_stride == 0:
+                t_inf0 = time.perf_counter()
+                rich = predictor_fn(obs_pos, obs_vel, np.stack(hist))
+                lat_ms_acc += (time.perf_counter() - t_inf0) * 1000.0
+                n_pred += 1
+                if isinstance(rich, tuple):
+                    pred, pred_std = rich
+                else:
+                    pred, pred_std = rich, None
+                pred = np.asarray(pred, dtype=np.float64)
+                if pred.ndim == 2 and pred.shape[0] >= 1 and np.linalg.norm(pred[0]) < 5.0:
+                    pred = obs_pos.reshape(1, 3) + pred
+                if pred_std is not None:
+                    pred_std = np.asarray(pred_std, dtype=np.float64)
+                last_pred = pred
+                last_pred_std = pred_std
+            else:
+                pred = last_pred
+                pred_std = last_pred_std
+
+            a_cmd = guidance_law(
+                state.position,
+                state.velocity,
+                obs_pos,
+                obs_vel,
+                predicted_path=pred,
+                dt=dt,
+            )
+            state = step_interceptor(state, a_cmd, cfg=eng.interceptor)
 
         rel = true_pos - state.position
         r = float(np.linalg.norm(rel))
@@ -366,6 +421,7 @@ def run_episode(
         valid.append(is_valid)
         ints.append(state.position.copy())
         int_vels.append(state.velocity.copy())
+        int_accs.append(state.accel.copy())
         # pad/truncate pred to H=20
         H = 20
         if len(pred) < H:
@@ -382,12 +438,24 @@ def run_episode(
         rngs.append(r)
         closes.append(closing)
 
-        if r <= eng.kill_radius_m:
+        if hit and post_hit_left >= 0:
+            post_hit_left -= 1
+            if post_hit_left < 0:
+                break
+            continue
+
+        if r <= eng.kill_radius_m and not hit:
             hit = True
             t_hit = k * dt
+            closest_idx = k
             reason = "kill"
-            break
-        if float(np.linalg.norm(true_pos - origin)) <= eng.protected_dome_m and not hit:
+            wreck_pos = true_pos.copy()
+            wreck_vel = true_vel.copy() * 0.55 + np.array(
+                [rng.normal(0, 4), rng.normal(0, 4), rng.uniform(2, 8)]
+            )
+            post_hit_left = post_hit_steps
+            continue
+        if float(np.linalg.norm(true_pos - asset_origin)) <= eng.protected_dome_m and not hit:
             reason = "asset_breached"
             break
         if ti >= len(truth_hi) - 1:
@@ -397,8 +465,9 @@ def run_episode(
     target_arr = np.stack(trues)
     int_arr = np.stack(ints)
     range_arr = np.asarray(rngs, dtype=np.float64)
-    closest_idx = int(np.argmin(range_arr))
-    miss = float(miss_distance(int_arr, target_arr))
+    if not hit:
+        closest_idx = int(np.argmin(range_arr))
+    miss = float(miss_distance(int_arr[: closest_idx + 1], target_arr[: closest_idx + 1]))
     if any(s is not None for s in pred_stds):
         H = 20
         std_stack = np.stack(
@@ -417,6 +486,7 @@ def run_episode(
         radar_valid=np.asarray(valid, dtype=bool),
         interceptor=int_arr,
         interceptor_vel=np.stack(int_vels),
+        interceptor_acc=np.stack(int_accs),
         predicted=np.stack(preds),
         predicted_std=std_stack,
         range_m=range_arr,
@@ -436,8 +506,10 @@ def run_episode(
             "radar": radar_key,
             "seed": seed,
             "predictor_wired": True,
+            "launch_origin_enu": launch_origin.tolist(),
         },
         inference_latency_ms=float(lat_ms_acc / max(n_pred, 1)),
+        launch_origin=launch_origin,
     )
 
 
@@ -468,7 +540,7 @@ def get_or_cache_episode(
         radar=radar,
         kill_radius_m=float(kill_radius_m),
         seed=int(seed),
-        cache_v=3,  # real model wiring + optional predicted_std
+        cache_v=4,  # boost/pitch-over + interceptor_acc + post-hit wreckage
     )
     path = cache_dir / f"ep_{key}.npz"
     meta_path = cache_dir / f"ep_{key}.json"
@@ -476,6 +548,15 @@ def get_or_cache_episode(
         data = np.load(path, allow_pickle=False)
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         pstd = data["predicted_std"] if "predicted_std" in data.files else None
+        iacc = (
+            data["interceptor_acc"]
+            if "interceptor_acc" in data.files
+            else np.zeros_like(data["interceptor_vel"])
+        )
+        launch_o = np.asarray(
+            meta.get("launch_origin", DEFAULT_LAUNCH_ORIGIN_ENU.tolist()),
+            dtype=np.float64,
+        )
         return Episode(
             t=data["t"],
             target_true=data["target_true"],
@@ -484,6 +565,7 @@ def get_or_cache_episode(
             radar_valid=data["radar_valid"].astype(bool),
             interceptor=data["interceptor"],
             interceptor_vel=data["interceptor_vel"],
+            interceptor_acc=iacc,
             predicted=data["predicted"],
             predicted_std=None if pstd is None else pstd,
             range_m=data["range_m"],
@@ -498,6 +580,7 @@ def get_or_cache_episode(
             reason=str(meta["reason"]),
             meta=meta.get("meta", {}),
             inference_latency_ms=float(meta.get("inference_latency_ms", 0.0)),
+            launch_origin=launch_o,
         )
 
     ep = run_episode(
@@ -517,6 +600,7 @@ def get_or_cache_episode(
         radar_valid=ep.radar_valid.astype(np.uint8),
         interceptor=ep.interceptor,
         interceptor_vel=ep.interceptor_vel,
+        interceptor_acc=ep.interceptor_acc,
         predicted=ep.predicted,
         range_m=ep.range_m,
         closing_mps=ep.closing_mps,
@@ -537,6 +621,7 @@ def get_or_cache_episode(
                 "reason": ep.reason,
                 "meta": ep.meta,
                 "inference_latency_ms": ep.inference_latency_ms,
+                "launch_origin": np.asarray(ep.launch_origin, dtype=np.float64).tolist(),
             },
             indent=2,
         ),

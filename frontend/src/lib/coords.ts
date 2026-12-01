@@ -36,7 +36,10 @@ export function lookAlongVelocity(
   const dir = enuToThree(velEnu as Vec3);
   if (dir.lengthSq() < 1e-8) return quat;
   dir.normalize();
-  const m = new THREE.Matrix4();
-  m.lookAt(new THREE.Vector3(0, 0, 0), dir, up);
+  const right = new THREE.Vector3().crossVectors(up, dir);
+  if (right.lengthSq() < 1e-10) right.set(1, 0, 0).cross(dir);
+  right.normalize();
+  const trueUp = new THREE.Vector3().crossVectors(dir, right).normalize();
+  const m = new THREE.Matrix4().makeBasis(right, trueUp, dir);
   return quat.setFromRotationMatrix(m);
 }

@@ -8,6 +8,7 @@ export interface Episode {
   radar_valid: boolean[];
   interceptor: Vec3[];
   interceptor_vel: Vec3[];
+  interceptor_acc: Vec3[];
   predicted: Vec3[][];
   predicted_std: Vec3[][] | null;
   range_m: number[];
@@ -24,6 +25,7 @@ export interface Episode {
   n_frames: number;
   has_uncertainty: boolean;
   meta: Record<string, unknown>;
+  launch_origin: Vec3;
 }
 
 export interface PredictorOption {
@@ -42,6 +44,7 @@ export interface OptionsPayload {
 export type CameraMode =
   | "orbit"
   | "chase"
+  | "seeker"
   | "target"
   | "impact"
   | "overhead";

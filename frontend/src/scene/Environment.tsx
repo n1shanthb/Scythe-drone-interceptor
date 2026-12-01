@@ -1,12 +1,14 @@
-import { useMemo, useRef } from "react";
+import { Suspense, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import {
   Cloud,
   Clouds,
   Environment as DreiEnvironment,
   Sky,
+  useGLTF,
 } from "@react-three/drei";
 import * as THREE from "three";
+import { getTerrainAlbedo, getTerrainBump } from "../lib/proceduralTextures";
 import { useSimStore } from "../store";
 import type { LightingPreset } from "../types";
 
@@ -63,45 +65,59 @@ const LIGHT: Record<
   },
 };
 
+function hash2(x: number, z: number) {
+  const s = Math.sin(x * 127.1 + z * 311.7) * 43758.5453;
+  return s - Math.floor(s);
+}
 function noise2(x: number, z: number) {
+  const xi = Math.floor(x);
+  const zi = Math.floor(z);
+  const xf = x - xi;
+  const zf = z - zi;
+  const u = xf * xf * (3 - 2 * xf);
+  const v = zf * zf * (3 - 2 * zf);
+  const a = hash2(xi, zi);
+  const b = hash2(xi + 1, zi);
+  const c = hash2(xi, zi + 1);
+  const d = hash2(xi + 1, zi + 1);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+function fbm(x: number, z: number) {
+  return (
+    noise2(x, z) * 0.5 +
+    noise2(x * 2.1, z * 2.1) * 0.25 +
+    noise2(x * 4.3, z * 4.3) * 0.125
+  );
+}
+function ridged(x: number, z: number) {
   const n =
     Math.sin(x * 0.012) * Math.cos(z * 0.01) * 18 +
     Math.sin(x * 0.035 + 1.7) * Math.cos(z * 0.028) * 7 +
-    Math.sin(x * 0.08) * Math.cos(z * 0.07) * 2.5;
+    (1 - Math.abs(fbm(x * 0.02, z * 0.02) * 2 - 1)) * 9;
   return n;
 }
 
 function Terrain() {
+  const albedo = useMemo(() => getTerrainAlbedo(), []);
+  const bump = useMemo(() => getTerrainBump(), []);
   const geo = useMemo(() => {
-    const g = new THREE.PlaneGeometry(2400, 2400, 180, 180);
+    const g = new THREE.PlaneGeometry(2400, 2400, 220, 220);
     g.rotateX(-Math.PI / 2);
     const pos = g.attributes.position as THREE.BufferAttribute;
-    const colors = new Float32Array(pos.count * 3);
-    const cFlat = new THREE.Color("#3d4a3a");
-    const cHill = new THREE.Color("#5a6b4a");
-    const cRock = new THREE.Color("#6b6358");
-    const cPeak = new THREE.Color("#8a8578");
-    const tmp = new THREE.Color();
     for (let i = 0; i < pos.count; i++) {
       const x = pos.getX(i);
       const z = pos.getZ(i);
       const r = Math.hypot(x, z);
       let h = 0;
-      if (r > 90) {
-        const edge = Math.min(1, (r - 90) / 400);
-        h = noise2(x, z) * edge * edge;
-        if (r > 700) h += ((r - 700) / 200) * 35;
+      if (r > 70) {
+        const edge = Math.min(1, (r - 70) / 380);
+        h = ridged(x, z) * edge * edge;
+        if (r > 700) h += ((r - 700) / 200) * 38;
       }
+      // service road cut
+      if (Math.abs(z) < 6 && Math.abs(x) < 180) h *= 0.15;
       pos.setY(i, h);
-      if (r < 100) tmp.copy(cFlat);
-      else if (h < 8) tmp.copy(cHill);
-      else if (h < 25) tmp.copy(cRock);
-      else tmp.copy(cPeak);
-      colors[i * 3] = tmp.r;
-      colors[i * 3 + 1] = tmp.g;
-      colors[i * 3 + 2] = tmp.b;
     }
-    g.setAttribute("color", new THREE.BufferAttribute(colors, 3));
     g.computeVertexNormals();
     return g;
   }, []);
@@ -109,10 +125,12 @@ function Terrain() {
   return (
     <mesh geometry={geo} receiveShadow>
       <meshStandardMaterial
-        vertexColors
-        roughness={0.92}
-        metalness={0.04}
-        flatShading={false}
+        map={albedo}
+        bumpMap={bump}
+        bumpScale={1.8}
+        roughness={0.94}
+        metalness={0.03}
+        color="#c4b59a"
       />
     </mesh>
   );
@@ -179,30 +197,89 @@ function LaunchPad() {
   );
 }
 
-function LauncherTurret({ targetAz }: { targetAz: number }) {
+function GroundVehicleGLB() {
+  const { scene } = useGLTF("/models/ground_vehicle.glb");
+  const fitted = useMemo(() => {
+    const root = new THREE.Group();
+    const clone = scene.clone(true);
+    clone.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh) {
+        m.castShadow = true;
+        m.receiveShadow = true;
+      }
+    });
+    root.add(clone);
+    const box = new THREE.Box3().setFromObject(root);
+    const size = new THREE.Vector3();
+    box.getSize(size);
+    const s = 7.5 / Math.max(size.x, size.y, size.z, 1);
+    root.scale.setScalar(s);
+    const box2 = new THREE.Box3().setFromObject(root);
+    const c = new THREE.Vector3();
+    box2.getCenter(c);
+    root.position.sub(c);
+    const box3 = new THREE.Box3().setFromObject(root);
+    root.position.y -= box3.min.y;
+    return root;
+  }, [scene]);
+  return <primitive object={fitted} />;
+}
+
+function LauncherTurret({
+  targetAz,
+  elev = 1.05,
+  launching,
+}: {
+  targetAz: number;
+  elev?: number;
+  launching?: boolean;
+}) {
   const yaw = useRef<THREE.Group>(null);
-  useFrame(() => {
-    if (!yaw.current) return;
-    const desired = -targetAz; // ENU azimuth → Three yaw
-    yaw.current.rotation.y = THREE.MathUtils.lerp(yaw.current.rotation.y, desired, 0.04);
+  const pitch = useRef<THREE.Group>(null);
+  const flash = useRef<THREE.PointLight>(null);
+  useFrame(({ clock }) => {
+    if (!yaw.current || !pitch.current) return;
+    const desired = -targetAz;
+    yaw.current.rotation.y = THREE.MathUtils.lerp(yaw.current.rotation.y, desired, 0.05);
+    pitch.current.rotation.x = THREE.MathUtils.lerp(pitch.current.rotation.x, -elev, 0.06);
+    if (flash.current) {
+      flash.current.intensity = launching
+        ? 40 + Math.sin(clock.elapsedTime * 80) * 20
+        : 0;
+    }
   });
   return (
-    <group position={[14, 0, -8]}>
-      <mesh position={[0, 0.6, 0]} castShadow>
-        <cylinderGeometry args={[1.4, 1.8, 1.2, 12]} />
+    <group position={[14, 0, 8]}>
+      <Suspense fallback={null}>
+        <group position={[0, 0, -3.5]} rotation={[0, Math.PI * 0.15, 0]}>
+          <GroundVehicleGLB />
+        </group>
+      </Suspense>
+      <mesh position={[0, 0.55, 0]} castShadow>
+        <boxGeometry args={[3.2, 1.1, 4.4]} />
         <meshStandardMaterial color="#3f4650" metalness={0.5} roughness={0.45} />
       </mesh>
-      <group ref={yaw} position={[0, 1.4, 0]}>
-        <mesh castShadow rotation={[0.35, 0, 0]} position={[0, 0.6, 0.2]}>
-          <boxGeometry args={[2.4, 0.7, 1.6]} />
-          <meshStandardMaterial color="#525a66" metalness={0.6} roughness={0.35} />
-        </mesh>
-        {[-0.75, -0.25, 0.25, 0.75].map((x) => (
-          <mesh key={x} position={[x, 0.85, 1.2]} rotation={[Math.PI / 2.4, 0, 0]} castShadow>
-            <cylinderGeometry args={[0.16, 0.18, 2.4, 12]} />
-            <meshStandardMaterial color="#1f2937" metalness={0.75} roughness={0.25} />
+      <group ref={yaw} position={[0, 1.25, 0]}>
+        <group ref={pitch} position={[0, 0.35, 0]}>
+          <mesh castShadow position={[0, 0.2, 0.15]}>
+            <boxGeometry args={[2.6, 0.55, 1.8]} />
+            <meshStandardMaterial color="#525a66" metalness={0.6} roughness={0.35} />
           </mesh>
-        ))}
+          {[-0.9, -0.3, 0.3, 0.9].map((x) => (
+            <mesh key={x} position={[x, 0.35, 1.35]} rotation={[Math.PI / 2, 0, 0]} castShadow>
+              <cylinderGeometry args={[0.14, 0.16, 2.6, 12]} />
+              <meshStandardMaterial color="#1f2937" metalness={0.78} roughness={0.22} />
+            </mesh>
+          ))}
+          <pointLight ref={flash} position={[0.9, 0.4, 2.6]} color="#fb923c" distance={40} />
+          {launching && (
+            <mesh position={[0.9, 0.4, 2.8]} rotation={[Math.PI / 2, 0, 0]}>
+              <coneGeometry args={[0.35, 1.4, 12]} />
+              <meshBasicMaterial color="#fdba74" transparent opacity={0.55} depthWrite={false} />
+            </mesh>
+          )}
+        </group>
       </group>
     </group>
   );
@@ -303,16 +380,7 @@ function CommandShelter() {
             <cylinderGeometry args={[0.12, 0.18, 6, 8]} />
             <meshStandardMaterial color="#475569" metalness={0.5} roughness={0.4} />
           </mesh>
-          <spotLight
-            position={[0, 5.8, 0]}
-            angle={0.55}
-            penumbra={0.5}
-            intensity={18}
-            distance={80}
-            color="#fde68a"
-            castShadow={false}
-            target-position={[0, 0, 0]}
-          />
+          <pointLight position={[0, 5.8, 0]} intensity={22} distance={70} color="#fde68a" />
           <mesh position={[0, 6.1, 0]}>
             <sphereGeometry args={[0.25, 10, 10]} />
             <meshStandardMaterial color="#fef3c7" emissive="#fbbf24" emissiveIntensity={1.2} />
@@ -373,10 +441,19 @@ export function Environment() {
     return Math.atan2(p[0], p[1]); // atan2(E, N)
   }, [episode, time]);
 
+  const launching = time < 0.55;
+
   return (
     <>
       <color attach="background" args={[L.bg]} />
-      <fog attach="fog" args={[L.fog, lighting === "night" ? 180 : 320, lighting === "day" ? 1800 : 1200]} />
+      <fog
+        attach="fog"
+        args={[
+          L.fog,
+          lighting === "night" ? 500 : 900,
+          lighting === "day" ? 3800 : 3200,
+        ]}
+      />
       <ambientLight intensity={L.amb} />
       <hemisphereLight args={[L.hemiSky, L.hemiGround, 0.55]} />
       <directionalLight
@@ -410,10 +487,12 @@ export function Environment() {
       <Terrain />
       <RangeRings />
       <LaunchPad />
-      <LauncherTurret targetAz={targetAz} />
+      <LauncherTurret targetAz={targetAz} elev={1.08} launching={launching} />
       <RadarTower />
       <CommandShelter />
       <ProtectedDome radius={dome} />
     </>
   );
 }
+
+useGLTF.preload("/models/ground_vehicle.glb");

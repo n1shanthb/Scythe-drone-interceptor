@@ -7,6 +7,7 @@ import { useSimStore } from "../store";
 type Props = {
   targetPos: THREE.Vector3;
   interceptorPos: THREE.Vector3;
+  interceptorVel?: THREE.Vector3;
   impactPos: THREE.Vector3;
   launching?: boolean;
 };
@@ -14,6 +15,7 @@ type Props = {
 export function CameraDirector({
   targetPos,
   interceptorPos,
+  interceptorVel,
   impactPos,
   launching,
 }: Props) {
@@ -21,12 +23,14 @@ export function CameraDirector({
   const shake = useSimStore((s) => s.shake);
   const blastActive = useSimStore((s) => s.blastActive);
   const blastAge = useSimStore((s) => s.blastAge);
+  const episode = useSimStore((s) => s.episode);
+  const time = useSimStore((s) => s.time);
   const controls = useRef<any>(null);
   const { camera } = useThree();
-  const desired = useRef(new THREE.Vector3(120, 80, 120));
+  const desired = useRef(new THREE.Vector3(40, 25, 40));
   const look = useRef(new THREE.Vector3());
   const vel = useRef(new THREE.Vector3());
-  const baseFov = useRef(48);
+  const baseFov = useRef(52);
 
   useEffect(() => {
     if (controls.current) controls.current.enabled = mode === "orbit";
@@ -36,58 +40,86 @@ export function CameraDirector({
     const cam = camera as THREE.PerspectiveCamera;
     if (mode === "orbit") {
       if (shake > 0.01) {
-        camera.position.x += (Math.random() - 0.5) * shake * 1.8;
-        camera.position.y += (Math.random() - 0.5) * shake * 1.4;
+        camera.position.x += (Math.random() - 0.5) * shake * 1.2;
+        camera.position.y += (Math.random() - 0.5) * shake * 0.9;
       }
       return;
     }
 
+    const speed = interceptorVel?.length() ?? 40;
+    const impactT = episode ? (episode.t[episode.closest_idx] ?? 0) : 0;
+    const tti = impactT - time;
+
     if (mode === "chase") {
-      const back = interceptorPos.clone().sub(targetPos);
+      // Tight over-the-shoulder chase along missile velocity (not LOS, which collapses at impact)
+      const back = (interceptorVel?.clone() ?? interceptorPos.clone().sub(targetPos)).multiplyScalar(-1);
       if (back.lengthSq() < 1e-6) back.set(0, 0, 1);
       else back.normalize();
+      const dist = blastActive ? 16 : 9.5;
       desired.current
         .copy(interceptorPos)
-        .addScaledVector(back, 58)
-        .add(new THREE.Vector3(0, 24, 0));
-      look.current.copy(targetPos).add(interceptorPos).multiplyScalar(0.5);
+        .addScaledVector(back, dist)
+        .add(new THREE.Vector3(0, 2.8, 0));
+      if (blastActive) {
+        look.current.copy(impactPos);
+      } else {
+        look.current.copy(interceptorPos).addScaledVector(back.clone().multiplyScalar(-1), 18);
+        look.current.lerp(targetPos, 0.35);
+      }
+    } else if (mode === "seeker") {
+      // Missile POV — slightly behind nose looking at target
+      const fwd = interceptorVel?.clone() ?? targetPos.clone().sub(interceptorPos);
+      if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1);
+      else fwd.normalize();
+      desired.current.copy(interceptorPos).addScaledVector(fwd, 0.35).add(new THREE.Vector3(0, 0.15, 0));
+      look.current.copy(targetPos);
     } else if (mode === "target") {
-      desired.current.copy(targetPos).add(new THREE.Vector3(-42, 30, 50));
+      desired.current.copy(targetPos).add(new THREE.Vector3(-8, 5, 10));
       look.current.copy(targetPos);
     } else if (mode === "impact") {
-      const ang = blastActive ? blastAge * 0.55 : 0;
-      desired.current.set(
-        impactPos.x + Math.cos(ang) * 70,
-        impactPos.y + 42,
-        impactPos.z + Math.sin(ang) * 70,
-      );
-      look.current.copy(impactPos);
+      // Launch pad watch early, then flyby near impact
+      if (!blastActive && tti > 0.8 && time < 1.2) {
+        desired.current.set(22, 6, 14);
+        look.current.copy(interceptorPos);
+      } else {
+        const ang = blastActive ? blastAge * 0.7 : Math.max(0, 0.8 - tti) * 2;
+        desired.current.set(
+          impactPos.x + Math.cos(ang) * 18,
+          impactPos.y + 8,
+          impactPos.z + Math.sin(ang) * 18,
+        );
+        look.current.copy(impactPos);
+      }
     } else if (mode === "overhead") {
       const mid = interceptorPos.clone().add(targetPos).multiplyScalar(0.5);
-      desired.current.set(mid.x, 240, mid.z + 2);
+      desired.current.set(mid.x, 160, mid.z + 2);
       look.current.copy(mid);
     }
 
-    // spring-damper
+    const spring = mode === "seeker" ? 28 : 16;
+    const damp = mode === "seeker" ? 10 : 6;
     const to = desired.current.clone().sub(camera.position);
-    vel.current.addScaledVector(to, 18 * dt);
-    vel.current.multiplyScalar(Math.exp(-6 * dt));
+    vel.current.addScaledVector(to, spring * dt);
+    vel.current.multiplyScalar(Math.exp(-damp * dt));
     camera.position.addScaledVector(vel.current, dt);
 
-    if (shake > 0.01) {
-      camera.position.x += (Math.random() - 0.5) * shake * 2.4;
-      camera.position.y += (Math.random() - 0.5) * shake * 1.8;
-      camera.position.z += (Math.random() - 0.5) * shake * 2.4;
+    const buffet = Math.min(1.2, speed / 55) * (mode === "chase" || mode === "seeker" ? 0.35 : 0.1);
+    if (shake > 0.01 || buffet > 0.05) {
+      const amp = shake * 1.6 + buffet;
+      camera.position.x += (Math.random() - 0.5) * amp;
+      camera.position.y += (Math.random() - 0.5) * amp * 0.7;
+      camera.position.z += (Math.random() - 0.5) * amp;
     }
 
     camera.lookAt(look.current);
     if (controls.current) controls.current.target.copy(look.current);
 
-    // FOV kick
     let fov = baseFov.current;
-    if (launching) fov = baseFov.current + 4;
-    if (blastActive && blastAge < 0.35) fov = baseFov.current + 7;
-    cam.fov = THREE.MathUtils.lerp(cam.fov, fov, 0.08);
+    if (mode === "seeker") fov = 68;
+    if (launching) fov += 3;
+    if (blastActive && blastAge < 0.35) fov += 6;
+    fov += Math.min(6, speed * 0.04);
+    cam.fov = THREE.MathUtils.lerp(cam.fov, fov, 0.1);
     cam.updateProjectionMatrix();
   });
 
@@ -97,9 +129,9 @@ export function CameraDirector({
       enableDamping
       dampingFactor={0.08}
       maxPolarAngle={Math.PI * 0.49}
-      minDistance={18}
+      minDistance={4}
       maxDistance={900}
-      target={[0, 20, 0]}
+      target={[0, 12, 0]}
     />
   );
 }

@@ -35,8 +35,22 @@ interface SimState {
   blastKey: number;
   shake: number;
   chromAberration: number;
+  /** Screen-space HUD projections (normalized -1..1 NDC + depth). */
+  hudTarget: { x: number; y: number; visible: boolean };
+  hudInterceptor: { x: number; y: number; visible: boolean };
+  hudLead: { x: number; y: number; visible: boolean };
+  hudGLoad: number;
+  hudSpeed: number;
 
   loadOptions: () => Promise<void>;
+  setHud: (
+    partial: Partial<
+      Pick<
+        SimState,
+        "hudTarget" | "hudInterceptor" | "hudLead" | "hudGLoad" | "hudSpeed"
+      >
+    >,
+  ) => void;
   simulate: (force?: boolean) => Promise<void>;
   setControls: (
     partial: Partial<
@@ -93,6 +107,13 @@ export const useSimStore = create<SimState>((set, get) => ({
   blastKey: 0,
   shake: 0,
   chromAberration: 0,
+  hudTarget: { x: 0, y: 0, visible: false },
+  hudInterceptor: { x: 0, y: 0, visible: false },
+  hudLead: { x: 0, y: 0, visible: false },
+  hudGLoad: 0,
+  hudSpeed: 0,
+
+  setHud: (partial) => set(partial),
 
   loadOptions: async () => {
     try {
@@ -194,7 +215,7 @@ export const useSimStore = create<SimState>((set, get) => ({
       nextShake = ep.hit ? 1.4 : 0.4;
       nextChrom = ep.hit ? 0.55 : 0.2;
       blastKey = s.blastKey + 1;
-      time = impactT;
+      // Do not freeze time — continue into post-hit wreckage window.
     }
 
     if (time >= tmax) {

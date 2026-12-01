@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import { playImpactBoom } from "../lib/audio";
+import { getFireCoreTexture, getSmokePuffTexture } from "../lib/proceduralTextures";
 import { useSimStore } from "../store";
 
 type Spark = {
@@ -11,300 +12,324 @@ type Spark = {
   max: number;
 };
 
+type SpritePuff = {
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  life: number;
+  max: number;
+  scale: number;
+  rot: number;
+  spin: number;
+  fire: boolean;
+};
+
 type Debris = {
   mesh: THREE.Mesh;
   vel: THREE.Vector3;
   spin: THREE.Vector3;
 };
 
-type Cluster = {
-  mesh: THREE.Mesh;
-  offset: THREE.Vector3;
-  rise: number;
-  phase: number;
-};
-
 type Props = {
   origin: THREE.Vector3;
   hit: boolean;
+  targetVel?: THREE.Vector3;
 };
 
-export function BlastEffect({ origin, hit }: Props) {
+export function BlastEffect({ origin, hit, targetVel }: Props) {
   const group = useRef<THREE.Group>(null);
   const shockRing = useRef<THREE.Mesh>(null);
-  const shockDome = useRef<THREE.Mesh>(null);
   const flash = useRef<THREE.PointLight>(null);
+  const crater = useRef<THREE.Mesh>(null);
   const muted = useSimStore((s) => s.muted);
   const blastAge = useSimStore((s) => s.blastAge);
   const blastActive = useSimStore((s) => s.blastActive);
   const groundY = useRef(0);
+  const groundHit = useRef(false);
+  const smokeTex = useMemo(() => getSmokePuffTexture(), []);
+  const fireTex = useMemo(() => getFireCoreTexture(), []);
+  const dummy = useMemo(() => new THREE.Object3D(), []);
 
-  // Local-space particles (group positioned at origin) — fixes double-offset bug
   const sparks = useMemo<Spark[]>(() => {
-    const n = hit ? 260 : 55;
+    const n = hit ? 180 : 40;
     return Array.from({ length: n }, () => {
       const dir = new THREE.Vector3(
         Math.random() - 0.5,
-        Math.random() * 0.95 + 0.05,
+        Math.random() * 0.7 + 0.05,
         Math.random() - 0.5,
       ).normalize();
-      const speed = (hit ? 85 : 28) * (0.35 + Math.random());
+      const speed = (hit ? 95 : 30) * (0.4 + Math.random());
       return {
         pos: new THREE.Vector3(0, 0, 0),
         vel: dir.multiplyScalar(speed),
         life: 0,
-        max: 0.7 + Math.random() * 1.1,
+        max: 0.55 + Math.random() * 0.9,
       };
     });
   }, [hit]);
 
-  const sparkMesh = useMemo(() => {
-    const geo = new THREE.SphereGeometry(0.18, 6, 6);
-    const mat = new THREE.MeshBasicMaterial({ color: "#ffe566", toneMapped: false });
+  const fragMesh = useMemo(() => {
+    const geo = new THREE.CylinderGeometry(0.03, 0.012, 0.55, 4);
+    geo.rotateZ(Math.PI / 2);
+    const mat = new THREE.MeshBasicMaterial({
+      color: "#fde68a",
+      toneMapped: false,
+      transparent: true,
+      opacity: 0.85,
+    });
     return new THREE.InstancedMesh(geo, mat, sparks.length);
   }, [sparks.length]);
 
-  const fireClusters = useMemo<Cluster[]>(() => {
-    const n = hit ? 12 : 5;
+  const sprites = useMemo<SpritePuff[]>(() => {
+    const n = hit ? 48 : 16;
     return Array.from({ length: n }, (_, i) => {
-      const mesh = new THREE.Mesh(
-        new THREE.SphereGeometry(1 + Math.random() * 0.6, 16, 16),
-        new THREE.MeshStandardMaterial({
-          color: i % 2 === 0 ? "#f97316" : "#ef4444",
-          emissive: i % 3 === 0 ? "#fbbf24" : "#ea580c",
-          emissiveIntensity: 3.5,
-          transparent: true,
-          opacity: 0.85,
-          depthWrite: false,
-          toneMapped: false,
-        }),
-      );
+      const dir = new THREE.Vector3(
+        Math.random() - 0.5,
+        Math.random() * 0.8,
+        Math.random() - 0.5,
+      ).normalize();
       return {
-        mesh,
-        offset: new THREE.Vector3(
-          (Math.random() - 0.5) * 6,
-          Math.random() * 3,
-          (Math.random() - 0.5) * 6,
-        ),
-        rise: 8 + Math.random() * 14,
-        phase: Math.random() * Math.PI * 2,
+        pos: dir.clone().multiplyScalar(Math.random() * 2),
+        vel: dir.multiplyScalar((hit ? 18 : 8) * (0.4 + Math.random())),
+        life: 0,
+        max: 1.2 + Math.random() * 1.8,
+        scale: (hit ? 3.5 : 1.6) * (0.6 + Math.random()),
+        rot: Math.random() * Math.PI * 2,
+        spin: (Math.random() - 0.5) * 2,
+        fire: i < n * 0.45,
       };
     });
   }, [hit]);
 
-  const smokeClusters = useMemo<Cluster[]>(() => {
-    const n = hit ? 10 : 4;
-    return Array.from({ length: n }, () => {
-      const mesh = new THREE.Mesh(
-        new THREE.SphereGeometry(1.4 + Math.random() * 0.8, 14, 14),
-        new THREE.MeshStandardMaterial({
-          color: "#1f2937",
-          transparent: true,
-          opacity: 0.45,
-          depthWrite: false,
-          roughness: 1,
-        }),
-      );
-      return {
-        mesh,
-        offset: new THREE.Vector3(
-          (Math.random() - 0.5) * 8,
-          Math.random() * 2,
-          (Math.random() - 0.5) * 8,
-        ),
-        rise: 10 + Math.random() * 16,
-        phase: Math.random() * Math.PI * 2,
-      };
+  const spriteMesh = useMemo(() => {
+    const geo = new THREE.PlaneGeometry(1, 1);
+    const mat = new THREE.MeshBasicMaterial({
+      map: smokeTex,
+      transparent: true,
+      depthWrite: false,
+      toneMapped: false,
+      side: THREE.DoubleSide,
     });
-  }, [hit]);
+    return new THREE.InstancedMesh(geo, mat, sprites.length);
+  }, [sprites.length, smokeTex]);
+
+  const fireMesh = useMemo(() => {
+    const geo = new THREE.PlaneGeometry(1, 1);
+    const mat = new THREE.MeshBasicMaterial({
+      map: fireTex,
+      transparent: true,
+      depthWrite: false,
+      toneMapped: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+    return new THREE.InstancedMesh(geo, mat, sprites.length);
+  }, [sprites.length, fireTex]);
 
   const debris = useMemo<Debris[]>(() => {
     if (!hit) return [];
     const items: Debris[] = [];
-    for (let i = 0; i < 12; i++) {
+    const base = targetVel?.clone() ?? new THREE.Vector3(0, 0, -8);
+    for (let i = 0; i < 14; i++) {
       let geo: THREE.BufferGeometry;
-      if (i < 4) geo = new THREE.BoxGeometry(1.2, 0.1, 0.14); // arms
-      else if (i < 8) geo = new THREE.CylinderGeometry(0.12, 0.14, 0.25, 10); // motors
-      else geo = new THREE.BoxGeometry(0.55, 0.18, 0.7); // body shards
+      if (i < 5) geo = new THREE.BoxGeometry(0.55, 0.06, 0.08); // arms / spars
+      else if (i < 9) geo = new THREE.CylinderGeometry(0.05, 0.06, 0.18, 8);
+      else geo = new THREE.BoxGeometry(0.28, 0.1, 0.35);
       const mesh = new THREE.Mesh(
         geo,
         new THREE.MeshStandardMaterial({
-          color: i < 4 ? "#1f2937" : i < 8 ? "#111827" : "#0f172a",
+          color: i < 5 ? "#1f2937" : i < 9 ? "#111827" : "#0f172a",
           metalness: 0.55,
           roughness: 0.35,
+          emissive: i % 3 === 0 ? "#ea580c" : "#000000",
+          emissiveIntensity: i % 3 === 0 ? 1.2 : 0,
         }),
       );
-      mesh.position.set(0, 0, 0);
       items.push({
         mesh,
-        vel: new THREE.Vector3(
-          (Math.random() - 0.5) * 70,
-          18 + Math.random() * 40,
-          (Math.random() - 0.5) * 70,
-        ),
+        vel: base
+          .clone()
+          .multiplyScalar(0.35)
+          .add(
+            new THREE.Vector3(
+              (Math.random() - 0.5) * 28,
+              8 + Math.random() * 22,
+              (Math.random() - 0.5) * 28,
+            ),
+          ),
         spin: new THREE.Vector3(
-          (Math.random() - 0.5) * 14,
-          (Math.random() - 0.5) * 14,
-          (Math.random() - 0.5) * 14,
+          (Math.random() - 0.5) * 12,
+          (Math.random() - 0.5) * 12,
+          (Math.random() - 0.5) * 12,
         ),
       });
     }
     return items;
-  }, [hit]);
+  }, [hit, targetVel]);
 
   useEffect(() => {
     groundY.current = -origin.y;
-    // reset local particle state on remount (blastKey)
+    groundHit.current = false;
     sparks.forEach((sp) => {
       sp.pos.set(0, 0, 0);
       sp.life = 0;
     });
-    debris.forEach((d) => {
-      d.mesh.position.set(0, 0, 0);
+    sprites.forEach((s) => {
+      s.life = 0;
     });
-  }, [origin.x, origin.y, origin.z, sparks, debris]);
+    debris.forEach((d) => d.mesh.position.set(0, 0, 0));
+  }, [origin.x, origin.y, origin.z, sparks, sprites, debris]);
 
   useEffect(() => {
     if (blastActive && blastAge < 0.05 && !muted) playImpactBoom(hit);
   }, [blastActive, hit, muted, blastAge]);
 
-  useFrame((_, dt) => {
+  useFrame((state, dt) => {
     if (!blastActive || !group.current) return;
     group.current.position.copy(origin);
     const t = blastAge;
     const gY = groundY.current;
 
-    fireClusters.forEach((c, i) => {
-      const grow = hit ? 4 + t * 28 : 1.5 + t * 10;
-      const cool = Math.max(0, (hit ? 0.9 : 0.4) - t * 0.38);
-      const wobble = Math.sin(t * 8 + c.phase) * (1.2 + i * 0.05);
-      c.mesh.position.set(
-        c.offset.x + wobble,
-        c.offset.y + t * c.rise * 0.55,
-        c.offset.z + Math.cos(t * 7 + c.phase) * 1.1,
-      );
-      c.mesh.scale.setScalar(Math.max(0.01, grow * (1 - t * 0.12)));
-      const mat = c.mesh.material as THREE.MeshStandardMaterial;
-      mat.opacity = cool;
-      mat.emissiveIntensity = Math.max(0.2, 3.5 * (1 - t * 0.7));
-      // cool toward charcoal
-      if (t > 0.45) mat.color.set("#374151");
-    });
-
-    smokeClusters.forEach((c) => {
-      const grow = 3 + t * 32;
-      c.mesh.position.set(
-        c.offset.x * (1 + t * 0.8),
-        c.offset.y + t * c.rise,
-        c.offset.z * (1 + t * 0.8),
-      );
-      c.mesh.scale.setScalar(grow);
-      (c.mesh.material as THREE.MeshStandardMaterial).opacity = Math.max(0, 0.48 - t * 0.12);
-    });
-
     if (shockRing.current) {
-      const s = 1 + t * (hit ? 140 : 50);
-      shockRing.current.scale.setScalar(s);
+      const s = 1 + t * (hit ? 160 : 55);
+      shockRing.current.scale.set(s, s, 1);
       (shockRing.current.material as THREE.MeshBasicMaterial).opacity = Math.max(
         0,
-        0.7 - t * 1.15,
-      );
-    }
-    if (shockDome.current) {
-      const s = 1 + t * (hit ? 95 : 35);
-      shockDome.current.scale.setScalar(s);
-      (shockDome.current.material as THREE.MeshBasicMaterial).opacity = Math.max(
-        0,
-        0.35 - t * 0.85,
+        0.75 - t * 1.2,
       );
     }
     if (flash.current) {
-      flash.current.intensity = Math.max(0, (hit ? 160 : 40) * Math.exp(-t * 3.5));
+      flash.current.intensity = Math.max(0, (hit ? 180 : 45) * Math.exp(-t * 4.2));
     }
 
-    const dummy = new THREE.Object3D();
+    // fragmentation streaks
     sparks.forEach((sp, i) => {
-      if (sp.life === 0 && t < 0.02) {
-        // already at 0
-      }
       sp.life += dt;
-      sp.vel.y -= 22 * dt;
+      sp.vel.y -= 24 * dt;
       sp.pos.addScaledVector(sp.vel, dt);
-      if (sp.pos.y < gY + 0.15) {
-        sp.pos.y = gY + 0.15;
-        sp.vel.y *= -0.28;
-        sp.vel.x *= 0.65;
-        sp.vel.z *= 0.65;
+      if (sp.pos.y < gY + 0.1) {
+        sp.pos.y = gY + 0.1;
+        sp.vel.y *= -0.2;
+        sp.vel.x *= 0.5;
+        sp.vel.z *= 0.5;
       }
       const alive = sp.life < sp.max ? 1 : 0;
+      const len = alive * (1 - sp.life / sp.max);
       dummy.position.copy(sp.pos);
-      dummy.scale.setScalar(alive * (1 - sp.life / sp.max) * (hit ? 1.4 : 0.9));
+      dummy.scale.set(len * (hit ? 1.1 : 0.7), 0.25, 0.25);
+      const dir = sp.vel.clone();
+      if (dir.lengthSq() > 1e-6) {
+        dummy.lookAt(sp.pos.clone().add(dir));
+      }
       dummy.updateMatrix();
-      sparkMesh.setMatrixAt(i, dummy.matrix);
+      fragMesh.setMatrixAt(i, dummy.matrix);
     });
-    sparkMesh.instanceMatrix.needsUpdate = true;
+    fragMesh.instanceMatrix.needsUpdate = true;
 
+    // fire / smoke billboards
+    let fi = 0;
+    let si = 0;
+    sprites.forEach((p) => {
+      p.life += dt;
+      p.pos.addScaledVector(p.vel, dt);
+      p.vel.y += 2.5 * dt;
+      p.vel.multiplyScalar(0.985);
+      p.rot += p.spin * dt;
+      const u = Math.min(1, p.life / p.max);
+      const s = p.scale * (0.4 + u * 2.2) * (1 - u * 0.7);
+      dummy.position.copy(p.pos);
+      dummy.scale.setScalar(Math.max(0.01, s));
+      dummy.quaternion.copy(state.camera.quaternion);
+      dummy.rotateZ(p.rot);
+      dummy.updateMatrix();
+      if (p.fire && u < 0.55) {
+        fireMesh.setMatrixAt(fi++, dummy.matrix);
+      } else {
+        spriteMesh.setMatrixAt(si++, dummy.matrix);
+      }
+    });
+    for (let i = fi; i < sprites.length; i++) {
+      dummy.scale.setScalar(0);
+      dummy.position.set(0, -999, 0);
+      dummy.updateMatrix();
+      fireMesh.setMatrixAt(i, dummy.matrix);
+    }
+    for (let i = si; i < sprites.length; i++) {
+      dummy.scale.setScalar(0);
+      dummy.position.set(0, -999, 0);
+      dummy.updateMatrix();
+      spriteMesh.setMatrixAt(i, dummy.matrix);
+    }
+    fireMesh.instanceMatrix.needsUpdate = true;
+    spriteMesh.instanceMatrix.needsUpdate = true;
+
+    // flaming wreckage
+    let anyGround = false;
     debris.forEach((d) => {
-      d.vel.y -= 26 * dt;
+      d.vel.y -= 9.81 * dt;
       d.mesh.position.addScaledVector(d.vel, dt);
       d.mesh.rotation.x += d.spin.x * dt;
       d.mesh.rotation.y += d.spin.y * dt;
       d.mesh.rotation.z += d.spin.z * dt;
-      if (d.mesh.position.y < gY + 0.2) {
-        d.mesh.position.y = gY + 0.2;
-        d.vel.y *= -0.32;
-        d.vel.x *= 0.55;
-        d.vel.z *= 0.55;
+      if (d.mesh.position.y < gY + 0.15) {
+        d.mesh.position.y = gY + 0.15;
+        d.vel.y *= -0.25;
+        d.vel.x *= 0.45;
+        d.vel.z *= 0.45;
+        anyGround = true;
       }
     });
+    if (anyGround && !groundHit.current && crater.current) {
+      groundHit.current = true;
+      crater.current.visible = true;
+    }
+    if (crater.current && groundHit.current) {
+      const grow = Math.min(1, (t - 0.8) * 1.5);
+      crater.current.scale.setScalar(Math.max(0.01, grow * 4));
+      (crater.current.material as THREE.MeshBasicMaterial).opacity = 0.55 * grow;
+    }
   });
 
   if (!blastActive) return null;
 
   return (
     <group ref={group}>
-      {fireClusters.map((c, i) => (
-        <primitive key={`f${i}`} object={c.mesh} />
-      ))}
-      {smokeClusters.map((c, i) => (
-        <primitive key={`s${i}`} object={c.mesh} />
-      ))}
       <mesh ref={shockRing} rotation={[Math.PI / 2, 0, 0]}>
-        <ringGeometry args={[0.85, 1.15, 64]} />
+        <ringGeometry args={[0.9, 1.2, 64]} />
         <meshBasicMaterial
           color={hit ? "#fdba74" : "#93c5fd"}
           transparent
-          opacity={0.65}
-          side={THREE.DoubleSide}
-          depthWrite={false}
-          toneMapped={false}
-        />
-      </mesh>
-      <mesh ref={shockDome}>
-        <sphereGeometry args={[1, 28, 20]} />
-        <meshBasicMaterial
-          color={hit ? "#fed7aa" : "#bfdbfe"}
-          transparent
-          opacity={0.3}
+          opacity={0.7}
           side={THREE.DoubleSide}
           depthWrite={false}
           toneMapped={false}
         />
       </mesh>
       <mesh>
-        <sphereGeometry args={[2.2, 20, 20]} />
-        <meshBasicMaterial color="#fff7ed" transparent opacity={0.85} toneMapped={false} />
+        <sphereGeometry args={[1.4, 16, 12]} />
+        <meshBasicMaterial
+          color="#fff7ed"
+          transparent
+          opacity={0.55}
+          depthWrite={false}
+          toneMapped={false}
+        />
       </mesh>
       <pointLight
         ref={flash}
         color={hit ? "#ff7a18" : "#60a5fa"}
-        intensity={40}
-        distance={180}
+        intensity={50}
+        distance={200}
       />
-      <primitive object={sparkMesh} />
+      <primitive object={fragMesh} />
+      <primitive object={fireMesh} />
+      <primitive object={spriteMesh} />
       {debris.map((d, i) => (
         <primitive key={`d${i}`} object={d.mesh} />
       ))}
+      <mesh ref={crater} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.05, 0]} visible={false}>
+        <circleGeometry args={[1, 32]} />
+        <meshBasicMaterial color="#1c1917" transparent opacity={0.5} depthWrite={false} />
+      </mesh>
     </group>
   );
 }

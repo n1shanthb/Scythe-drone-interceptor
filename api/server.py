@@ -66,6 +66,12 @@ def _episode_to_json(ep) -> dict[str, Any]:
         "radar_valid": np.asarray(ep.radar_valid, dtype=bool).tolist(),
         "interceptor": _arr(ep.interceptor),
         "interceptor_vel": _arr(ep.interceptor_vel),
+        "interceptor_acc": _arr(
+            ep.interceptor_acc
+            if getattr(ep, "interceptor_acc", None) is not None
+            and len(getattr(ep, "interceptor_acc", [])) > 0
+            else np.zeros_like(ep.interceptor_vel)
+        ),
         "predicted": _arr(ep.predicted),
         "predicted_std": None if ep.predicted_std is None else _arr(ep.predicted_std),
         "range_m": _arr(ep.range_m),
@@ -82,6 +88,9 @@ def _episode_to_json(ep) -> dict[str, Any]:
         "n_frames": int(ep.n_frames),
         "has_uncertainty": bool(ep.has_uncertainty),
         "meta": dict(ep.meta or {}),
+        "launch_origin": _arr(
+            getattr(ep, "launch_origin", np.array([14.0, -8.0, 3.2]))
+        ),
     }
     return out
 

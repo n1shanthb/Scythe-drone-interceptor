@@ -6,7 +6,7 @@ export function TelemetryStrip() {
   const blastActive = useSimStore((s) => s.blastActive);
 
   if (!episode) {
-    return <div className="telemetry glass">Load an engagement to begin.</div>;
+    return <div className="telemetry glass">AWAITING ENGAGEMENT LINK…</div>;
   }
 
   const { i0 } = timeToIndex(episode, time);
@@ -14,15 +14,9 @@ export function TelemetryStrip() {
   const closing = episode.closing_mps[i0] ?? 0;
   const impactT = episode.t[episode.closest_idx] ?? 0;
   const tti = Math.max(0, impactT - time);
-  const status = blastActive
-    ? episode.hit
-      ? "HIT"
-      : "MISS"
-    : time >= impactT
-      ? episode.hit
-        ? "HIT"
-        : "MISS"
-      : "TRACKING";
+  const status = blastActive || time >= impactT
+    ? episode.hit ? "HIT" : "MISS"
+    : "TRACKING";
 
   return (
     <div className="telemetry glass">
@@ -36,10 +30,7 @@ export function TelemetryStrip() {
         accent={status === "HIT" ? "good" : status === "MISS" ? "bad" : "neutral"}
       />
       <Metric label="Latency" value={`${episode.inference_latency_ms.toFixed(1)} ms`} />
-      <Metric
-        label="Model"
-        value={String(episode.meta?.predictor ?? "—")}
-      />
+      <Metric label="Model" value={String(episode.meta?.predictor ?? "—").toUpperCase()} />
     </div>
   );
 }

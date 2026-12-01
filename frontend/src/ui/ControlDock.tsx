@@ -1,9 +1,11 @@
 import { resumeAudio } from "../lib/audio";
 import { useSimStore } from "../store";
+import type { CameraMode, LightingPreset } from "../types";
 
 export function ControlDock() {
   const options = useSimStore((s) => s.options);
   const loading = useSimStore((s) => s.loading);
+  const open = useSimStore((s) => s.drawerOpen);
   const regime = useSimStore((s) => s.regime);
   const predictor = useSimStore((s) => s.predictor);
   const guidance = useSimStore((s) => s.guidance);
@@ -14,14 +16,29 @@ export function ControlDock() {
   const showUncertainty = useSimStore((s) => s.showUncertainty);
   const muted = useSimStore((s) => s.muted);
   const cameraMode = useSimStore((s) => s.cameraMode);
+  const lighting = useSimStore((s) => s.lighting);
   const setControls = useSimStore((s) => s.setControls);
   const simulate = useSimStore((s) => s.simulate);
 
   if (!options) return null;
 
+  const cams: { id: CameraMode; label: string }[] = [
+    { id: "chase", label: "Chase" },
+    { id: "seeker", label: "Seeker" },
+    { id: "target", label: "Target" },
+    { id: "impact", label: "Flyby" },
+    { id: "overhead", label: "Overhead" },
+    { id: "orbit", label: "Orbit" },
+  ];
+  const lights: { id: LightingPreset; label: string }[] = [
+    { id: "dusk", label: "Dusk" },
+    { id: "day", label: "Day" },
+    { id: "night", label: "Night" },
+  ];
+
   return (
-    <aside className="dock glass">
-      <h2>Tactical Controls</h2>
+    <aside className={`dock glass ${open ? "" : "closed"}`}>
+      <h2>Mission Controls</h2>
       <label>
         Regime
         <select value={regime} onChange={(e) => setControls({ regime: e.target.value })}>
@@ -75,20 +92,36 @@ export function ControlDock() {
           onChange={(e) => setControls({ killRadius: Number(e.target.value) })}
         />
       </label>
-      <label>
-        Camera
-        <select
-          value={cameraMode}
-          onChange={(e) => setControls({ cameraMode: e.target.value as any })}
-        >
-          <option value="chase">Interceptor Chase</option>
-          <option value="target">Target Lock</option>
-          <option value="impact">Impact Cam</option>
-          <option value="overhead">Tactical Overhead</option>
-          <option value="orbit">Free Orbit</option>
-        </select>
-      </label>
-      <label className="check">
+
+      <label>Camera</label>
+      <div className="pill-row">
+        {cams.map((c) => (
+          <button
+            key={c.id}
+            type="button"
+            className={cameraMode === c.id ? "active" : ""}
+            onClick={() => setControls({ cameraMode: c.id })}
+          >
+            {c.label}
+          </button>
+        ))}
+      </div>
+
+      <label style={{ marginTop: "0.75rem" }}>Lighting</label>
+      <div className="pill-row">
+        {lights.map((l) => (
+          <button
+            key={l.id}
+            type="button"
+            className={lighting === l.id ? "active" : ""}
+            onClick={() => setControls({ lighting: l.id })}
+          >
+            {l.label}
+          </button>
+        ))}
+      </div>
+
+      <label className="check" style={{ marginTop: "0.75rem" }}>
         <input
           type="checkbox"
           checked={showPrediction}
@@ -102,7 +135,7 @@ export function ControlDock() {
           checked={showUncertainty}
           onChange={(e) => setControls({ showUncertainty: e.target.checked })}
         />
-        Model ±1σ (if available)
+        Model ±1σ
       </label>
       <label className="check">
         <input
