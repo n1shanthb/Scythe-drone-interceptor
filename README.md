@@ -100,10 +100,10 @@ Sources: `artifacts/milestone2_metrics.json`, `artifacts/milestone3_metrics.json
 
 | Parameter | Value |
 | --- | --- |
-| Max speed (Vmax) | **55 m/s** |
-| Accel cap | **6 g** (`a_max_g = 6.0` at the time of the Milestone-4 grid) |
-| First-order actuator lag (τ_act) | **0.12 s** |
-| Kill radius (R_kill) | **3.5 m** |
+| Max speed (V<sub>max</sub>) | **55 m/s** |
+| Accel cap | **6 g** (Milestone-4 grid used a-max-g = 6.0) |
+| First-order actuator lag (&tau;<sub>act</sub>) | **0.12 s** |
+| Kill radius (R<sub>kill</sub>) | **3.5 m** |
 | Launch range / protected dome | 600 m / 50 m |
 | Physics step | 0.05 s (20 Hz guidance) |
 
