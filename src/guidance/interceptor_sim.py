@@ -19,7 +19,7 @@ from src.guidance.dynamics import InterceptorConfig, launch_state, step_intercep
 from src.guidance.engagement import EngagementConfig, _resample_path
 from src.guidance.laws import make_guidance
 from src.guidance.metrics import miss_distance
-from src.guidance.predictors import make_predictor
+from src.guidance.predictors import list_available_predictors, make_rich_predictor
 from src.utils.io import load_yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,6 +32,7 @@ REGIME_OPTIONS = [
     "Terminal_Dive",
 ]
 
+# Full catalog; UI filters via available_predictor_options() against on-disk artifacts.
 PREDICTOR_OPTIONS = [
     "cv",
     "ca",
@@ -43,6 +44,11 @@ PREDICTOR_OPTIONS = [
     "tcn",
     "transformer",
 ]
+
+
+def available_predictor_options(artifacts_dir: Path | str | None = None) -> list[str]:
+    """Predictors that are honestly wired for live closed-loop stepping."""
+    return list_available_predictors(Path(artifacts_dir or ROOT / "artifacts"))
 
 GUIDANCE_OPTIONS = [
     "pure_pursuit",
@@ -68,16 +74,17 @@ class Episode:
     interceptor: np.ndarray  # (T, 3)
     interceptor_vel: np.ndarray  # (T, 3)
     predicted: np.ndarray  # (T, H, 3) absolute predicted path at each step
-    range_m: np.ndarray  # (T,) interceptor-target range
-    closing_mps: np.ndarray  # (T,)
-    hit: bool
-    miss_m: float
-    closest_idx: int
-    kill_radius_m: float
-    protected_dome_m: float
-    launch_range_m: float
-    time_to_intercept_s: float | None
-    reason: str
+    predicted_std: np.ndarray | None = None  # (T, H, 3) model σ if available
+    range_m: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    closing_mps: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    hit: bool = False
+    miss_m: float = 0.0
+    closest_idx: int = 0
+    kill_radius_m: float = 3.5
+    protected_dome_m: float = 50.0
+    launch_range_m: float = 600.0
+    time_to_intercept_s: float | None = None
+    reason: str = ""
     meta: dict[str, Any] = field(default_factory=dict)
     inference_latency_ms: float = 0.0
 
@@ -85,16 +92,25 @@ class Episode:
     def n_frames(self) -> int:
         return int(len(self.t))
 
+    @property
+    def has_uncertainty(self) -> bool:
+        return self.predicted_std is not None and np.any(np.isfinite(self.predicted_std))
+
     def frame(self, idx: int) -> dict[str, Any]:
         i = int(np.clip(idx, 0, self.n_frames - 1))
-        return {
+        out = {
             "idx": i,
             "t": float(self.t[i]),
             "target_true": self.target_true[: i + 1],
+            "target_vel_now": self.target_vel[i],
             "radar_obs": self.radar_obs[: i + 1],
             "radar_valid": self.radar_valid[: i + 1],
             "interceptor": self.interceptor[: i + 1],
+            "interceptor_vel_now": self.interceptor_vel[i],
             "predicted_now": self.predicted[i],
+            "predicted_std_now": None
+            if self.predicted_std is None
+            else self.predicted_std[i],
             "range_m": float(self.range_m[i]),
             "closing_mps": float(self.closing_mps[i]),
             "miss_so_far": float(np.min(self.range_m[: i + 1])),
@@ -105,6 +121,7 @@ class Episode:
                 else ("MISS" if i >= self.n_frames - 1 and not self.hit else "TRACKING")
             ),
         }
+        return out
 
 
 def build_inbound_scenario(
@@ -162,19 +179,21 @@ def build_inbound_scenario(
     return path
 
 
-def _predictor_for_ui(name: str, artifacts_dir: Path, horizon: int = 20, dt: float = 0.1):
-    key = name.lower().replace("-", "_").replace(" ", "_")
-    # Map UI labels / model names onto available predictors
-    if key in ("imm", "imm_ekf", "kalman"):
-        # IMM used as CA-ish kinematic prior for live guidance
-        return make_predictor("ca", horizon=horizon, dt=dt)
-    if key in ("gru", "residual_gru", "seq_gru", "tcn", "causal_tcn", "transformer", "micro_transformer"):
-        # Prefer classical residual if available; else CV (seq inference wired offline)
-        pred = make_predictor("xgboost", horizon=horizon, dt=dt, artifacts_dir=artifacts_dir)
-        return pred
-    if key in ("xgboost", "random_forest", "svm", "cv", "ca"):
-        return make_predictor(key, horizon=horizon, dt=dt, artifacts_dir=artifacts_dir)
-    return make_predictor("cv", horizon=horizon, dt=dt)
+def _predictor_for_ui(
+    name: str,
+    artifacts_dir: Path,
+    horizon: int = 20,
+    dt: float = 0.1,
+    model_cfg: dict[str, Any] | None = None,
+):
+    """Load the real selected model — never silently alias to another family."""
+    return make_rich_predictor(
+        name,
+        horizon=horizon,
+        dt=dt,
+        artifacts_dir=artifacts_dir,
+        model_cfg=model_cfg,
+    )
 
 
 def run_episode(
@@ -218,7 +237,14 @@ def run_episode(
         v_cmd=eng.interceptor.v_max_mps,
         v_int=eng.interceptor.v_max_mps,
     )
-    predictor_fn = _predictor_for_ui(predictor, artifacts_dir, horizon=20, dt=dt_tgt)
+    model_cfg = cfg_yaml.get("models", {})
+    predictor_fn = _predictor_for_ui(
+        predictor,
+        artifacts_dir,
+        horizon=20,
+        dt=dt_tgt,
+        model_cfg=model_cfg,
+    )
 
     rng = np.random.default_rng(seed)
     dt = eng.interceptor.physics_dt
@@ -255,7 +281,8 @@ def run_episode(
     state = launch_state(truth_hi[t0], launch_origin=origin, cfg=eng.interceptor)
     max_steps = int(eng.max_flight_time_s / dt)
 
-    ts, trues, vels, obs_list, valid, ints, int_vels, preds, rngs, closes = (
+    ts, trues, vels, obs_list, valid, ints, int_vels, preds, pred_stds, rngs, closes = (
+        [],
         [],
         [],
         [],
@@ -275,6 +302,10 @@ def run_episode(
     reason = "timeout"
     lat_ms_acc = 0.0
     n_pred = 0
+    # Run ML predictors at radar cadence (dt_tgt ≈ 0.1 s); hold between ticks.
+    pred_stride = max(1, int(round(dt_tgt / max(dt, 1e-9))))
+    last_pred = np.repeat(last_obs_pos.reshape(1, 3), 20, axis=0)
+    last_pred_std: np.ndarray | None = None
 
     for k in range(max_steps):
         ti = min(t0 + k, len(truth_hi) - 1)
@@ -293,17 +324,25 @@ def run_episode(
         if len(hist) > 40:
             hist = hist[-40:]
 
-        t_inf0 = time.perf_counter()
-        pred = predictor_fn(obs_pos, obs_vel, np.stack(hist))
-        lat_ms_acc += (time.perf_counter() - t_inf0) * 1000.0
-        n_pred += 1
-        # Ensure absolute path (H,3)
-        pred = np.asarray(pred, dtype=np.float64)
-        if pred.ndim == 2 and np.linalg.norm(pred[0] - obs_pos) > 80.0:
-            # already absolute far away — keep; else if looks like deltas
-            pass
-        if pred.ndim == 2 and pred.shape[0] >= 1 and np.linalg.norm(pred[0]) < 5.0:
-            pred = obs_pos.reshape(1, 3) + pred
+        if k % pred_stride == 0:
+            t_inf0 = time.perf_counter()
+            rich = predictor_fn(obs_pos, obs_vel, np.stack(hist))
+            lat_ms_acc += (time.perf_counter() - t_inf0) * 1000.0
+            n_pred += 1
+            if isinstance(rich, tuple):
+                pred, pred_std = rich
+            else:
+                pred, pred_std = rich, None
+            pred = np.asarray(pred, dtype=np.float64)
+            if pred.ndim == 2 and pred.shape[0] >= 1 and np.linalg.norm(pred[0]) < 5.0:
+                pred = obs_pos.reshape(1, 3) + pred
+            if pred_std is not None:
+                pred_std = np.asarray(pred_std, dtype=np.float64)
+            last_pred = pred
+            last_pred_std = pred_std
+        else:
+            pred = last_pred
+            pred_std = last_pred_std
 
         a_cmd = guidance_law(
             state.position,
@@ -333,6 +372,13 @@ def run_episode(
             pad = np.repeat(pred[-1:], H - len(pred), axis=0)
             pred = np.concatenate([pred, pad], axis=0)
         preds.append(pred[:H].copy())
+        if pred_std is None:
+            pred_stds.append(None)
+        else:
+            if len(pred_std) < H:
+                pad_s = np.repeat(pred_std[-1:], H - len(pred_std), axis=0)
+                pred_std = np.concatenate([pred_std, pad_s], axis=0)
+            pred_stds.append(pred_std[:H].copy())
         rngs.append(r)
         closes.append(closing)
 
@@ -353,6 +399,16 @@ def run_episode(
     range_arr = np.asarray(rngs, dtype=np.float64)
     closest_idx = int(np.argmin(range_arr))
     miss = float(miss_distance(int_arr, target_arr))
+    if any(s is not None for s in pred_stds):
+        H = 20
+        std_stack = np.stack(
+            [
+                (s if s is not None else np.full((H, 3), np.nan, dtype=np.float64))
+                for s in pred_stds
+            ]
+        )
+    else:
+        std_stack = None
     return Episode(
         t=np.asarray(ts, dtype=np.float64),
         target_true=target_arr,
@@ -362,6 +418,7 @@ def run_episode(
         interceptor=int_arr,
         interceptor_vel=np.stack(int_vels),
         predicted=np.stack(preds),
+        predicted_std=std_stack,
         range_m=range_arr,
         closing_mps=np.asarray(closes, dtype=np.float64),
         hit=hit,
@@ -378,6 +435,7 @@ def run_episode(
             "guidance": guidance,
             "radar": radar_key,
             "seed": seed,
+            "predictor_wired": True,
         },
         inference_latency_ms=float(lat_ms_acc / max(n_pred, 1)),
     )
@@ -410,12 +468,14 @@ def get_or_cache_episode(
         radar=radar,
         kill_radius_m=float(kill_radius_m),
         seed=int(seed),
+        cache_v=3,  # real model wiring + optional predicted_std
     )
     path = cache_dir / f"ep_{key}.npz"
     meta_path = cache_dir / f"ep_{key}.json"
     if path.exists() and meta_path.exists() and not force:
         data = np.load(path, allow_pickle=False)
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        pstd = data["predicted_std"] if "predicted_std" in data.files else None
         return Episode(
             t=data["t"],
             target_true=data["target_true"],
@@ -425,6 +485,7 @@ def get_or_cache_episode(
             interceptor=data["interceptor"],
             interceptor_vel=data["interceptor_vel"],
             predicted=data["predicted"],
+            predicted_std=None if pstd is None else pstd,
             range_m=data["range_m"],
             closing_mps=data["closing_mps"],
             hit=bool(meta["hit"]),
@@ -448,8 +509,7 @@ def get_or_cache_episode(
         seed=seed,
         **kwargs,
     )
-    np.savez_compressed(
-        path,
+    save_kwargs: dict[str, Any] = dict(
         t=ep.t,
         target_true=ep.target_true,
         target_vel=ep.target_vel,
@@ -461,6 +521,9 @@ def get_or_cache_episode(
         range_m=ep.range_m,
         closing_mps=ep.closing_mps,
     )
+    if ep.predicted_std is not None:
+        save_kwargs["predicted_std"] = ep.predicted_std
+    np.savez_compressed(path, **save_kwargs)
     meta_path.write_text(
         json.dumps(
             {
