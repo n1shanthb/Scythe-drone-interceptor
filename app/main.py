@@ -27,9 +27,11 @@ st.set_page_config(
 )
 
 st.title("Incoming Drone Intercept — Tactical Display")
-st.caption("Pre-computed engagement playback · 3D dome · PPI radar · Milestone 2–4 benchmarks")
+st.caption(
+    "Real model weights · Plotly go.Frame playback (~15 FPS) · 3D craft markers · honest uncertainty"
+)
 
-controls = sidebar_controls()
+controls = sidebar_controls(artifacts_dir=ROOT / "artifacts")
 
 # --- Cached episode (recompute only when controls change or force) ---
 cache_token = (
@@ -45,7 +47,7 @@ if (
     or st.session_state.get("cache_token") != cache_token
     or controls["force"]
 ):
-    with st.spinner("Simulating / loading cached engagement episode…"):
+    with st.spinner(f"Simulating with real predictor «{controls['predictor']}»…"):
         st.session_state.episode = get_or_cache_episode(
             regime=controls["regime"],
             predictor=controls["predictor"],
@@ -60,80 +62,65 @@ if (
         )
     st.session_state.cache_token = cache_token
     st.session_state.frame_idx = 0
-    st.session_state.playing = False
 
 ep = st.session_state.episode
 n = max(ep.n_frames - 1, 0)
 
-# --- Playback controls ---
+# Scrubber for telemetry + 2D views only (3D uses native Plotly Play/Pause)
 st.markdown("### Playback")
-b1, b2, b3, b4, scrub = st.columns([1, 1, 1, 1, 6])
-with b1:
-    if st.button("⏮ Reset", use_container_width=True):
-        st.session_state.frame_idx = 0
-        st.session_state.playing = False
-with b2:
-    if st.button("⏯ Play/Pause", use_container_width=True):
-        st.session_state.playing = not st.session_state.get("playing", False)
-with b3:
-    if st.button("Step ▷", use_container_width=True):
-        st.session_state.playing = False
-        st.session_state.frame_idx = min(st.session_state.get("frame_idx", 0) + 1, n)
-with b4:
-    if st.button("Step ◁", use_container_width=True):
-        st.session_state.playing = False
-        st.session_state.frame_idx = max(st.session_state.get("frame_idx", 0) - 1, 0)
-
-frame_idx = st.session_state.get("frame_idx", 0)
-with scrub:
-    frame_idx = st.slider(
-        "Frame / time scrubber",
-        min_value=0,
-        max_value=max(n, 1),
-        value=min(frame_idx, max(n, 1)),
-        help="Dragging only slices cached arrays — no re-simulation.",
-    )
-    st.session_state.frame_idx = frame_idx
-
-# Auto-advance while playing (Streamlit re-run)
-if st.session_state.get("playing", False):
-    nxt = frame_idx + 2  # ~skip for snappier playback on rerun
-    if nxt >= n:
-        st.session_state.playing = False
-        st.session_state.frame_idx = n
-    else:
-        st.session_state.frame_idx = nxt
-        st.rerun()
+st.caption(
+    "3D dome uses Plotly Play / Pause + slider (no Streamlit reruns). "
+    "Frame scrubber below drives telemetry KPIs and the 2D PPI / altitude panel."
+)
+frame_idx = st.slider(
+    "Frame / time scrubber (telemetry + 2D)",
+    min_value=0,
+    max_value=max(n, 1),
+    value=min(st.session_state.get("frame_idx", 0), max(n, 1)),
+    help="Slices cached arrays — no re-simulation.",
+)
+st.session_state.frame_idx = frame_idx
 
 render_telemetry(ep, st.session_state.frame_idx)
 
-left, right = st.columns([1.15, 1.0])
-with left:
-    try:
-        fig3d = engagement_dome_3d(
-            ep,
-            st.session_state.frame_idx,
-            show_uncertainty=controls["show_uncertainty"],
-        )
-        st.plotly_chart(fig3d, use_container_width=True)
-    except Exception as exc:  # noqa: BLE001
-        st.error(f"3D plot failed: {exc}")
-        st.plotly_chart(empty_figure(str(exc)), use_container_width=True)
+# --- 3D Engagement Dome (full width, native animation) ---
+st.markdown("### 3D Engagement Dome")
+try:
+    fig3d = engagement_dome_3d(
+        ep,
+        st.session_state.frame_idx,
+        show_uncertainty=controls["show_uncertainty"],
+        animate=True,
+    )
+    st.plotly_chart(fig3d, use_container_width=True, config={"displayModeBar": True})
+except Exception as exc:  # noqa: BLE001
+    st.error(f"3D plot failed: {exc}")
+    st.plotly_chart(empty_figure(str(exc)), use_container_width=True)
 
-with right:
-    try:
-        fig2d = ppi_and_altitude(ep, st.session_state.frame_idx)
-        st.plotly_chart(fig2d, use_container_width=True)
-    except Exception as exc:  # noqa: BLE001
-        st.error(f"2D plot failed: {exc}")
-        st.plotly_chart(empty_figure(str(exc)), use_container_width=True)
+if controls["show_uncertainty"] and not ep.has_uncertainty:
+    st.caption(
+        "Uncertainty overlay hidden — selected predictor has no calibrated σ "
+        "(available on Residual GRU / Causal TCN / Micro-Transformer)."
+    )
+
+# --- 2D PPI + altitude cleanly below 3D ---
+st.markdown("### PPI Radar + Altitude Profile")
+try:
+    fig2d = ppi_and_altitude(ep, st.session_state.frame_idx)
+    st.plotly_chart(fig2d, use_container_width=True)
+except Exception as exc:  # noqa: BLE001
+    st.error(f"2D plot failed: {exc}")
+    st.plotly_chart(empty_figure(str(exc)), use_container_width=True)
 
 st.divider()
 st.markdown("### Benchmark summary")
 render_benchmark_tables(ROOT / "artifacts")
 
 st.sidebar.markdown("---")
+wired = ep.meta.get("predictor", controls["predictor"])
 st.sidebar.caption(
-    f"Cached under artifacts/episodes/ · frames={ep.n_frames} · "
-    f"meta={ep.meta.get('guidance')}/{ep.meta.get('predictor')}/{ep.meta.get('radar')}"
+    f"Wired predictor: **{wired}** · frames={ep.n_frames} · "
+    f"latency={ep.inference_latency_ms:.2f} ms · "
+    f"σ={'yes' if ep.has_uncertainty else 'n/a'} · "
+    f"{ep.meta.get('guidance')}/{ep.meta.get('radar')}"
 )

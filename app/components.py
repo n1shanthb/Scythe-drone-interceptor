@@ -68,12 +68,14 @@ def render_benchmark_tables(artifacts_dir: str | None = None) -> None:
         st.info("No milestone4_metrics.json found — run `python -m scripts.run_engagements`.")
 
 
-def sidebar_controls() -> dict[str, Any]:
+def sidebar_controls(artifacts_dir: str | None = None) -> dict[str, Any]:
     """Render sidebar selectors and return a config dict for episode caching."""
+    from pathlib import Path
+
     from src.guidance.interceptor_sim import (
         GUIDANCE_OPTIONS,
-        PREDICTOR_OPTIONS,
         REGIME_OPTIONS,
+        available_predictor_options,
     )
 
     st.sidebar.title("Tactical Controls")
@@ -87,15 +89,20 @@ def sidebar_controls() -> dict[str, Any]:
         "xgboost": "XGBoost",
         "random_forest": "Random Forest",
         "svm": "RBF-SVM",
-        "gru": "Residual GRU",
-        "tcn": "Causal TCN",
-        "transformer": "Micro-Transformer",
+        "gru": "Residual GRU (.pt)",
+        "tcn": "Causal TCN (.pt)",
+        "transformer": "Micro-Transformer (.pt)",
     }
+    # Only list predictors that are honestly wired + have artifacts on disk
+    options = available_predictor_options(Path(artifacts_dir) if artifacts_dir else None)
+    if not options:
+        options = ["cv", "ca", "imm_ekf"]
     predictor = st.sidebar.selectbox(
-        "Predictor",
-        PREDICTOR_OPTIONS,
+        "Predictor (real weights only)",
+        options,
         index=0,
         format_func=lambda k: pred_labels.get(k, k),
+        help="Missing .pt/.joblib artifacts are omitted — never silently aliased.",
     )
     guid_labels = {
         "pure_pursuit": "Pure Pursuit",
@@ -110,7 +117,11 @@ def sidebar_controls() -> dict[str, Any]:
     )
     radar = st.sidebar.radio("Radar preset", ["Clean", "Harsh"], index=0, horizontal=True)
     kill_r = st.sidebar.slider("Kill radius R_kill (m)", 1.0, 15.0, 3.5, 0.5)
-    show_uncert = st.sidebar.checkbox("Show prediction uncertainty", value=True)
+    show_uncert = st.sidebar.checkbox(
+        "Show prediction uncertainty",
+        value=True,
+        help="Only draws ±1σ when the selected model exposes calibrated log-std.",
+    )
     force = st.sidebar.button("Force re-simulate episode")
     return {
         "regime": regime,
