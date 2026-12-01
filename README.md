@@ -72,7 +72,7 @@ All trajectories are resampled to **10 Hz** (`dt = 0.1 s`) in a local ENU frame 
 - **Causal-only windows**: history length `L = 30` (3.0 s) and horizon `H = 20` (2.0 s); features use forward-filled measurements and finite differences that never peek into the future.
 - **Target-centric, heading-aligned residual deltas**: positions/velocities are rotated into a target-body frame (`target_body_frame`) and classical / residual models predict **CV residuals** rather than absolute ENU waypoints. That keeps tree models inside a local, approximately stationary residual distribution and avoids asking XGBoost / RF / SVM to extrapolate absolute runway coordinates they never saw — the usual failure mode of absolute-frame tree regression on flight logs.
 
-Classical Milestone-2 training further applies a **regime-stratified cap** (`--max-train` default **15,000** windows). RBF-SVM residual regression is additionally hard-capped at **4,000** samples because multi-output RBF SVR is \(O(n^2)\) per horizon target.
+Classical Milestone-2 training further applies a **regime-stratified cap** (`--max-train` default **15,000** windows). RBF-SVM residual regression is additionally hard-capped at **4,000** samples because multi-output RBF SVR is O(n²) per horizon target.
 
 ---
 
@@ -100,10 +100,10 @@ Sources: `artifacts/milestone2_metrics.json`, `artifacts/milestone3_metrics.json
 
 | Parameter | Value |
 | --- | --- |
-| Max speed \(V_{\max}\) | **55 m/s** |
+| Max speed (Vmax) | **55 m/s** |
 | Accel cap | **6 g** (`a_max_g = 6.0` at the time of the Milestone-4 grid) |
-| First-order actuator lag \(\tau_{\mathrm{act}}\) | **0.12 s** |
-| Kill radius \(R_{\mathrm{kill}}\) | **3.5 m** |
+| First-order actuator lag (τ_act) | **0.12 s** |
+| Kill radius (R_kill) | **3.5 m** |
 | Launch range / protected dome | 600 m / 50 m |
 | Physics step | 0.05 s (20 Hz guidance) |
 
