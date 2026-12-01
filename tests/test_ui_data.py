@@ -92,10 +92,32 @@ def test_plotly_figures_build():
         artifacts_dir=ROOT / "artifacts",
         config_path=ROOT / "configs" / "default.yaml",
     )
-    fig3 = engagement_dome_3d(ep, frame_idx=min(10, ep.n_frames - 1))
+    fig3 = engagement_dome_3d(ep, frame_idx=min(10, ep.n_frames - 1), animate=True)
     fig2 = ppi_and_altitude(ep, frame_idx=min(10, ep.n_frames - 1))
     assert len(fig3.data) >= 4
+    assert fig3.frames is not None and len(fig3.frames) >= 2
+    menus = list(fig3.layout.updatemenus or [])
+    assert len(menus) >= 1
+    assert getattr(menus[0], "type", None) == "buttons" or (
+        isinstance(menus[0], dict) and menus[0].get("type") == "buttons"
+    )
     assert len(fig2.data) >= 2
+
+
+def test_seq_predictor_has_real_std():
+    ep = run_episode(
+        regime="Cruise_Approach",
+        predictor="gru",
+        guidance="pure_pursuit",
+        radar="Clean",
+        seed=1,
+        artifacts_dir=ROOT / "artifacts",
+        config_path=ROOT / "configs" / "default.yaml",
+    )
+    assert ep.meta.get("predictor") == "gru"
+    assert ep.has_uncertainty
+    assert ep.predicted_std is not None
+    assert ep.predicted_std.shape == ep.predicted.shape
 
 
 def test_benchmark_bundle_loads():
